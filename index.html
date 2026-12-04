@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Exocortex · проба мини-приложения</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0; padding: 16px;
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background: var(--tg-theme-bg-color, Canvas);
+    color: var(--tg-theme-text-color, CanvasText);
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.lead { margin: 0 0 16px; color: var(--tg-theme-hint-color, GrayText); }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; }
+  td { padding: 6px 4px; border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent); vertical-align: top; }
+  td:first-child { color: var(--tg-theme-hint-color, GrayText); width: 44%; }
+  td:last-child { word-break: break-all; font-variant-numeric: tabular-nums; }
+  .ok { color: #1a7f37; } .bad { color: #cf222e; }
+  button {
+    margin-top: 20px; width: 100%; padding: 14px; font-size: 17px; border: 0; border-radius: 10px;
+    background: var(--tg-theme-button-color, #2481cc); color: var(--tg-theme-button-text-color, #fff);
+  }
+  button:disabled { opacity: .5; }
+  #note { margin-top: 10px; font-size: 13px; color: var(--tg-theme-hint-color, GrayText); }
+</style>
+</head>
+<body>
+<h1>Проба мини-приложения</h1>
+<p class="lead">Страница без данных. Проверяет, доходит ли нажатие до бота и сколько данных помещается во фрагмент адреса кнопки.</p>
+<table id="report"></table>
+<button id="send">Отправить пробу боту</button>
+<div id="note"></div>
+<script>
+(function () {
+  "use strict";
+  // Тестовая строка: детерминированный узор длины n, чтобы страница могла проверить целостность.
+  var ALPHA = "abcdefghijklmnopqrstuvwxyz0123456789";
+  function pattern(n) { var s = ""; for (var i = 0; i < n; i++) s += ALPHA.charAt(i % ALPHA.length); return s; }
+  function fnv1a(s) {
+    var h = 0x811c9dc5;
+    for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return ("00000000" + h.toString(16)).slice(-8);
+  }
+
+  var raw = location.hash || "";
+  var body = raw.charAt(0) === "#" ? raw.slice(1) : raw;
+  var parts = body ? body.split("&") : [];
+  var keys = parts.map(function (p) { return p.split("=")[0]; });
+
+  // Наш параметр: exo=<n>.<fnv1a(узор)>.<узор>
+  var exo = { found: false };
+  parts.forEach(function (p, idx) {
+    if (p.indexOf("exo=") !== 0) return;
+    var v = p.slice(4);
+    try { v = decodeURIComponent(v); } catch (e) { exo.decodeError = true; }
+    var m = /^(\d+)\.([0-9a-f]{8})\.(.*)$/.exec(v);
+    exo.found = true; exo.pos = idx;
+    if (!m) { exo.shape = "bad"; exo.got = v.length; return; }
+    var n = parseInt(m[1], 10), data = m[3];
+    exo.n = n; exo.got = data.length;
+    exo.ok = data.length === n && fnv1a(data) === m[2] && data === pattern(n);
+  });
+
+  var tg = window.Telegram && window.Telegram.WebApp;
+  var tgKeys = keys.filter(function (k) { return k.indexOf("tgWebApp") === 0; });
+  var info = {
+    probe: 1,
+    t: Date.now(),
+    hashLen: raw.length,
+    keys: keys.slice(0, 12),
+    tgKeys: tgKeys.length,
+    exo: exo,
+    platform: tg ? tg.platform : null,
+    version: tg ? tg.version : null,
+    initDataLen: tg && tg.initData ? tg.initData.length : 0,
+    vh: tg ? Math.round(tg.viewportHeight || 0) : null,
+    vsh: tg ? Math.round(tg.viewportStableHeight || 0) : null,
+    sh: screen.height,
+    ih: window.innerHeight,
+    expanded: tg ? !!tg.isExpanded : null
+  };
+
+  var rows = [
+    ["Telegram.WebApp", tg ? "есть · " + info.platform + " · v" + info.version : "нет (страница открыта не из Telegram)"],
+    ["Длина фрагмента адреса", info.hashLen + " символов"],
+    ["Параметры во фрагменте", keys.length ? keys.join(", ") : "—"],
+    ["Наш параметр exo", exo.found ? ("позиция " + exo.pos + ", заявлено " + exo.n + ", пришло " + exo.got) : "не найден"],
+    ["Целостность exo", exo.found ? (exo.ok ? "<span class=ok>совпало</span>" : "<span class=bad>не совпало</span>") : "—"],
+    ["initData", info.initDataLen + " символов"],
+    ["Высота: экран / окно / viewport", info.sh + " / " + info.ih + " / " + info.vh]
+  ];
+  var t = document.getElementById("report");
+  rows.forEach(function (r) {
+    var tr = document.createElement("tr");
+    tr.innerHTML = "<td>" + r[0] + "</td><td>" + r[1] + "</td>";
+    t.appendChild(tr);
+  });
+
+  var btn = document.getElementById("send");
+  var note = document.getElementById("note");
+  if (tg) { try { tg.ready(); } catch (e) {} }
+  btn.addEventListener("click", function () {
+    var payload = JSON.stringify(info);
+    if (payload.length > 4096) {
+      info.keys = keys.slice(0, 4); payload = JSON.stringify(info);
+    }
+    if (!tg || typeof tg.sendData !== "function") {
+      note.textContent = "sendData недоступен: страница открыта не кнопкой клавиатуры бота.";
+      return;
+    }
+    try {
+      btn.disabled = true;
+      tg.sendData(payload);   // закрывает мини-приложение при успехе
+      note.textContent = "Отправлено (" + payload.length + " байт).";
+    } catch (e) {
+      btn.disabled = false;
+      note.textContent = "sendData отказал: " + (e && e.message ? e.message : e);
+    }
+  });
+})();
+</script>
+</body>
+</html>
