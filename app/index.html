@@ -11,8 +11,11 @@
   Мини-приложение личного бота Exocortex — экран «Сегодня» (страница без данных).
   Данные приходят только во фрагменте адреса (#exo=1.<base64url JSON>), на сервер он не уходит.
   Нажатие уходит боту через Telegram.WebApp.sendData: {"v":1,"a":"<ключ кнопки>","t":<мс касания>}.
-  «В работе» — все дела списком [["done|<uid>","<метка>"],…] с кнопкой «Закончил»; прежняя форма снимка (одно дело
-  ["<uid>","<метка>",<ещё N>]) тоже читается — снимок бота до перезапуска.
+  «В работе» — все дела списком [["done|<uid>","<метка>"(,"<начало описания>","<последняя строка>")],…] с кнопкой
+  «Закончил»; нажатие на название открывает страницу дела (описание, «Полностью — в чат» = ключ ctx|<uid>, «Закончил»).
+  Прежняя форма снимка (одно дело ["<uid>","<метка>",<ещё N>]) тоже читается — снимок бота до перезапуска.
+  «Ритуал» — начатые рутины [["done|<uid>","<метка>",[шаг,…]]]: страница шагов, отметки шагов — только на этом
+  устройстве (localStorage, ключ — uid экземпляра), боту уходит одно «Закончил» в конце.
 -->
 <style>
   :root {
@@ -115,6 +118,32 @@
   .answer .cap:only-child { font-size: 16px; font-weight: 600; }   /* метка без эмодзи — как прежде */
   .sent { display: block; font-size: 12px; color: var(--hint); margin-top: 2px; font-weight: 400; }
   .start .sent, .answer .sent { color: inherit; opacity: .8; }
+  .row .label.open, .row.open { cursor: pointer; }
+  .row .label.open::after { content: " ›"; color: var(--hint); }
+  .row.ritual { padding-right: 14px; }
+  .row.ritual::after { content: "›"; color: var(--hint); font-size: 22px; flex: 0 0 auto; }
+  .page-title { font-size: 20px; font-weight: 600; margin: 4px 0 10px; }
+  .desc { background: var(--section); border-radius: 14px; padding: 12px 14px; font-size: 15px; white-space: pre-wrap; tab-size: 2; }
+  .desc .gap { color: var(--hint); text-align: center; margin: 4px 0; }
+  .actions { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+  .actions .start { width: 100%; }
+  .actions .start.ctx { background: var(--section); color: var(--link); }
+  .back {
+    min-height: 44px; padding: 8px 12px 8px 6px; margin: 0 0 6px -6px; font-size: 16px;
+    background: transparent; color: var(--link);
+  }
+  .steps { display: flex; flex-direction: column; gap: 8px; }
+  .step {
+    display: flex; gap: 10px; align-items: flex-start; width: 100%; min-height: 56px; padding: 10px 12px;
+    text-align: left; font-size: 15px; background: var(--section); color: var(--text);
+  }
+  .step .num {
+    flex: 0 0 28px; height: 28px; border-radius: 14px; border: 2px solid var(--hint); color: var(--hint);
+    display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 600;
+  }
+  .step .txt { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; }
+  .step[data-done="1"] .num { background: var(--button); border-color: var(--button); color: var(--button-text); }
+  .step[data-done="1"] .txt { color: var(--hint); text-decoration: line-through; }
   .ev { display: flex; gap: 10px; padding: 6px 2px; font-size: 15px; }
   .ev .when { color: var(--hint); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
   #status:empty { display: none; }
@@ -147,7 +176,12 @@
   var SENT_KEEP_MS = 24 * 3600 * 1000;
   var SENT_MAX = 30;
   var LABEL_MAX = 100;         // бот режет метки до 100 знаков, текст вопроса до 80; страница — страховка от чужого адреса
-  var CAP = { w: 30, f: 40, h: 10, n: 30, q: 10, opts: 10, e: 10 };   // элементов в разделе, сверх — не рисуются
+  var CAP = { w: 30, f: 40, h: 10, n: 30, q: 10, opts: 10, e: 10, r: 10, steps: 40 };   // элементов, сверх — не рисуются
+  var DESC_MAX = 600;          // начало описания и последняя строка — бот режет до 240 и 120 знаков; страница — страховка
+  var STEP_MAX = 1000;         // текст шага (бот не режет: шаги шаблона целиком)
+  var STEPS_STORE = "exo-miniapp-steps-v1";   // отметки шагов рутины: {uid экземпляра: {d: [номера], t: мс}}
+  var STEPS_KEEP_MS = 3 * 24 * 3600 * 1000;
+  var STEPS_MAX = 20;
 
   var UID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
   var RE_AP = new RegExp("^ap\\|" + UID + "$");
@@ -155,7 +189,8 @@
   var RE_DONE = new RegExp("^done\\|" + UID + "$");
   var RE_MED = new RegExp("^mi\\|" + UID + "\\|[0-9]{8}$");
   var SECTION_NAMES = { w: "дела в работе", f: "постоянные кнопки", h: "подсказки", q: "вопросы",
-                        n: "дела на сегодня", e: "последние события" };
+                        n: "дела на сегодня", e: "последние события", r: "ритуал" };
+  var TAIL_NAMES = { wd: "описания дел", rs: "шаги рутины" };   // снятые бюджетом хвосты элементов
 
   // ---- окружение -----------------------------------------------------------------------------
   var tg = (window.Telegram && window.Telegram.WebApp) || null;
@@ -210,6 +245,16 @@
     v = v.replace(/\s+/g, " ").replace(/^ | $/g, "");
     var cp = Array.from(v);   // по кодовым точкам, как бот: эмодзи-суррогат не рвётся на границе предела
     return cp.length > LABEL_MAX ? cp.slice(0, LABEL_MAX - 1).join("") + "…" : v;
+  }
+
+  // многострочный текст (описание, шаг): переводы строк сохраняются, длина — по кодовым точкам
+  function txt(v, max) {
+    if (typeof v !== "string") return "";
+    if (v.length > 4 * max) v = v.slice(0, 4 * max);
+    v = v.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").replace(/\n{3,}/g, "\n\n")
+         .replace(/^\s+|\s+$/g, "");
+    var cp = Array.from(v);
+    return cp.length > max ? cp.slice(0, max - 1).join("") + "…" : v;
   }
 
   // ---- разбор фрагмента ----------------------------------------------------------------------
@@ -270,9 +315,37 @@
   }
 
   // Снимок → модель экрана; всё, что не по форме, отбрасывается поэлементно.
+  // хвост элемента «В работе»: [начало, последняя строка] (оба — строки) либо null — описание не пришло (снято бюджетом
+  // или снимок старого бота)
+  function descOf(it) {
+    if (!Array.isArray(it) || it.length < 4 || typeof it[2] !== "string" || typeof it[3] !== "string") return null;
+    return { head: txt(it[2], DESC_MAX), tail: txt(it[3], DESC_MAX) };
+  }
+
+  // шаги рутины: список строк либо null — шаги сняты бюджетом
+  function stepsOf(it) {
+    if (!Array.isArray(it) || !Array.isArray(it[2])) return null;
+    var out = [];
+    for (var i = 0; i < it[2].length && out.length < CAP.steps; i++) {
+      var s = txt(it[2][i], STEP_MAX);
+      if (s) out.push(s);
+    }
+    return out;
+  }
+
+  function withTails(list, kind, cap, tail) {
+    var out = pairs(list, kind, cap), j = 0;
+    if (!Array.isArray(list)) return out;
+    for (var i = 0; i < list.length && j < out.length; i++) {
+      if (Array.isArray(list[i]) && list[i][0] === out[j].key) { out[j][tail === "steps" ? "steps" : "desc"] = tail === "steps" ? stepsOf(list[i]) : descOf(list[i]); j++; }
+    }
+    return out;
+  }
+
   function model(o) {
-    var m = { t: o.t, w: pairs(o.w, "done", CAP.w), wOld: null, f: pairs(o.f, "ap", CAP.f), h: pairs(o.h, "ap", CAP.h),
-              n: pairs(o.n, "start", CAP.n), q: [], e: [], x: {}, u: {} };
+    var m = { t: o.t, w: withTails(o.w, "done", CAP.w, "desc"), wOld: null, f: pairs(o.f, "ap", CAP.f),
+              h: pairs(o.h, "ap", CAP.h), n: pairs(o.n, "start", CAP.n), r: withTails(o.r, "done", CAP.r, "steps"),
+              q: [], e: [], x: {}, u: {} };
     // прежняя форма — одно дело без ключа (снимок бота до перезапуска): только подпись, без «Закончил»
     if (Array.isArray(o.w) && typeof o.w[0] === "string" && new RegExp("^" + UID + "$").test(o.w[0]) && str(o.w[1])) {
       var more = typeof o.w[2] === "number" && isFinite(o.w[2]) && o.w[2] > 0 ? Math.floor(o.w[2]) : 0;
@@ -294,7 +367,8 @@
     }
     if (o.x && typeof o.x === "object" && !Array.isArray(o.x)) {
       for (var k in o.x) {
-        if (Object.prototype.hasOwnProperty.call(SECTION_NAMES, k) && typeof o.x[k] === "number" && o.x[k] > 0) {
+        if ((Object.prototype.hasOwnProperty.call(SECTION_NAMES, k) || Object.prototype.hasOwnProperty.call(TAIL_NAMES, k))
+            && typeof o.x[k] === "number" && o.x[k] > 0) {
           m.x[k] = Math.floor(o.x[k]);
         }
       }
@@ -332,6 +406,38 @@
       var a = sentLoad().filter(function (s) { return !(s.a === key && s.t === t); });
       window.localStorage.setItem(SENT_STORE, JSON.stringify(a));
     } catch (e) { /* хранилища нет */ }
+  }
+
+  // ---- отметки шагов рутины: только на этом устройстве, боту не уходят ----
+  function stepsLoad() {
+    try {
+      var o = JSON.parse(window.localStorage.getItem(STEPS_STORE) || "{}");
+      return o && typeof o === "object" && !Array.isArray(o) ? o : {};
+    } catch (e) { return {}; }
+  }
+
+  function stepsGet(uid) {
+    var e = stepsLoad()[uid];
+    var d = e && Array.isArray(e.d) ? e.d : [];
+    var out = {};
+    for (var i = 0; i < d.length; i++) if (typeof d[i] === "number") out[d[i]] = true;
+    return out;
+  }
+
+  // Хранятся только номера отмеченных шагов и время: текст шагов — в снимке.
+  function stepsPut(uid, done, t) {
+    try {
+      var o = stepsLoad(), d = [];
+      for (var k in done) if (done[k]) d.push(Number(k));
+      o[uid] = { d: d.sort(function (a, b) { return a - b; }), t: t };
+      var keys = Object.keys(o).filter(function (k) {
+        return o[k] && typeof o[k].t === "number" && t - o[k].t < STEPS_KEEP_MS;
+      }).sort(function (a, b) { return o[b].t - o[a].t; }).slice(0, STEPS_MAX);
+      var kept = {};
+      for (var i = 0; i < keys.length; i++) kept[keys[i]] = o[keys[i]];
+      window.localStorage.setItem(STEPS_STORE, JSON.stringify(kept));
+      return true;
+    } catch (e) { return false; }
   }
 
   // ---- отрисовка (только textContent: из снимка ничего не вставляется как HTML) ----------------
@@ -401,7 +507,7 @@
     if (cls === "answer") answerLabel(b, label); else b.appendChild(el("span", "", label));
     var s = sentMap[key];
     if (s) b.appendChild(el("span", "sent", "✓ отправлено в " + hm(s)));
-    b.disabled = !canSend;
+    b.disabled = !canSend || busy;
     b.addEventListener("click", function () { send(key, sentLabel || label); });
     buttons.push(b);
     return b;
@@ -452,7 +558,134 @@
     noSendBanner(root);
   }
 
+  // ---- страницы внутри мини-приложения: главная, дело «в работе», рутина --------------------
+  var VIEW = null;             // null — главная; {k: "w" | "r", key: "done|<uid>"}
+  var CUR = null;              // {root, m, now} — последний отрисованный снимок
+
+  function backButton(show) {
+    var bb = tg && tg.BackButton;
+    if (!bb) return;
+    try { if (show) bb.show(); else bb.hide(); } catch (e) { /* старый клиент */ }
+  }
+
+  function go(view) {
+    VIEW = view;
+    buttons = [];
+    var c = CUR, it = null;
+    if (view) {
+      var list = view.k === "r" ? c.m.r : c.m.w;
+      for (var i = 0; i < list.length; i++) if (list[i].key === view.key) it = list[i];
+    }
+    if (it && view.k === "w") renderDoing(c.root, c.m, c.now, it);
+    else if (it && view.k === "r") renderRitual(c.root, c.m, c.now, it);
+    else { VIEW = null; renderSnapshot(c.root, c.m, c.now); }
+    backButton(!!VIEW);
+  }
+
+  function navTo(elm, view) {
+    elm.setAttribute("data-nav", view.k + ":" + view.key.slice(5));
+    elm.addEventListener("click", function () { go(view); });
+  }
+
+  function sentInfo(m, now) {
+    var sentMap = {}, sentAfter = [];
+    var sent = sentLoad();
+    for (var i = 0; i < sent.length; i++) {
+      var s = sent[i];
+      if (s.t > m.t * 1000 && now - s.t < SENT_KEEP_MS) { sentMap[s.a] = s.t; sentAfter.push(s); }
+    }
+    return { map: sentMap, after: sentAfter };
+  }
+
+  function pageHead(root, m, now, view) {
+    root.setAttribute("data-screen", "ok");
+    root.setAttribute("data-view", view);
+    root.textContent = "";
+    var back = el("button", "back", "‹ Назад");
+    back.type = "button";
+    back.setAttribute("data-nav", "back");
+    back.addEventListener("click", function () { go(null); });
+    root.appendChild(back);
+    noSendBanner(root);
+  }
+
+  function renderDoing(root, m, now, it) {
+    var si = sentInfo(m, now), labels = {};
+    pageHead(root, m, now, "w");
+    root.appendChild(el("div", "page-title", it.label));
+    root.appendChild(el("div", "meta", "В работе · снимок от " + hm(m.t * 1000)));
+    var box = el("div", "desc");
+    box.setAttribute("data-desc", it.desc ? (it.desc.head ? "ok" : "none") : "cut");
+    if (!it.desc) {
+      box.appendChild(el("div", "", "Описание не поместилось в снимок — «Полностью — в чат» пришлёт его целиком."));
+    } else if (!it.desc.head) {
+      box.appendChild(el("div", "", "Описания нет."));
+    } else {
+      box.appendChild(el("div", "head", it.desc.head));
+      if (it.desc.tail) {
+        box.appendChild(el("div", "gap", "· · ·"));
+        box.appendChild(el("div", "tail", it.desc.tail));
+      }
+    }
+    root.appendChild(box);
+    var acts = el("div", "actions");
+    var uid = it.key.slice(5);
+    if (!it.desc || it.desc.head) {
+      acts.appendChild(button("start ctx", "ctx", "ctx|" + uid, "Полностью — в чат", si.map, "Полностью в чат: " + it.label, labels));
+    }
+    acts.appendChild(button("start done", "done", it.key, "Закончил", si.map, "Закончил: " + it.label, labels));
+    root.appendChild(acts);
+  }
+
+  function renderRitual(root, m, now, it) {
+    var si = sentInfo(m, now), labels = {};
+    var uid = it.key.slice(5);
+    pageHead(root, m, now, "r");
+    root.appendChild(el("div", "page-title", it.label));
+    var meta = el("div", "meta", "");
+    root.appendChild(meta);
+    var done = stepsGet(uid), n = it.steps ? it.steps.length : 0;
+    function progress() {
+      var k = 0;
+      for (var i = 0; i < n; i++) if (done[i]) k++;
+      meta.textContent = "Ритуал · отмечено " + k + " из " + n + " · отметки только на этом устройстве";
+    }
+    if (it.steps === null) {
+      meta.textContent = "Ритуал · снимок от " + hm(m.t * 1000);
+      root.appendChild(el("div", "empty", "Шаги не поместились в снимок — напиши боту любое сообщение и открой кнопку «Exocortex» снова."));
+    } else if (!n) {
+      meta.textContent = "Ритуал · снимок от " + hm(m.t * 1000);
+      root.appendChild(el("div", "empty", "Шагов пока нет."));
+    } else {
+      progress();
+      var list = el("div", "steps");
+      list.setAttribute("data-section", "steps");
+      for (var i = 0; i < n; i++) {
+        (function (i) {
+          var b = el("button", "step");
+          b.type = "button";
+          b.setAttribute("data-step", String(i));
+          b.setAttribute("data-done", done[i] ? "1" : "0");
+          b.appendChild(el("span", "num", String(i + 1)));
+          b.appendChild(el("span", "txt", it.steps[i]));
+          b.addEventListener("click", function () {
+            done[i] = !done[i];
+            b.setAttribute("data-done", done[i] ? "1" : "0");
+            if (!stepsPut(uid, done, Date.now())) setStatus("Отметки не сохраняются на этом устройстве — после закрытия пропадут.");
+            progress();
+          });
+          list.appendChild(b);
+        })(i);
+      }
+      root.appendChild(list);
+    }
+    var acts = el("div", "actions");
+    acts.appendChild(button("start done", "done", it.key, "Закончил", si.map, "Закончил: " + it.label, labels));
+    root.appendChild(acts);
+  }
+
   function renderSnapshot(root, m, now) {
+    root.setAttribute("data-view", "main");
     var ageMin = (now - m.t * 1000) / 60000;
     var future = ageMin < -FUTURE_SKEW_MIN;
     var stale = ageMin > STALE_MIN || future;
@@ -494,6 +727,27 @@
       if (m.q.length) cutNote(qb, m, "q");
     }
 
+    if (!stale && (m.r.length || m.u.r || m.x.r)) {
+      var rb = section(root, "Ритуал", "r");
+      if (!notCollected(rb, m, "r") && !(!m.r.length && allCut(rb, m, "r"))) {
+        var rl = el("div", "list");
+        for (var ri = 0; ri < m.r.length; ri++) {
+          var rr = el("div", "row ritual open");
+          var rlab = el("div", "label", m.r[ri].label);
+          var rn = m.r[ri].steps ? m.r[ri].steps.length : 0, rk = 0, rd = stepsGet(m.r[ri].key.slice(5));
+          for (var rj = 0; rj < rn; rj++) if (rd[rj]) rk++;
+          rlab.appendChild(el("div", "sub", m.r[ri].steps === null ? "шаги не поместились в снимок"
+            : rn ? "шагов " + rn + (rk ? " · отмечено " + rk : "") : "шагов пока нет"));
+          rr.appendChild(rlab);
+          navTo(rr, { k: "r", key: m.r[ri].key });
+          labels[m.r[ri].key] = "Закончил: " + m.r[ri].label;
+          rl.appendChild(rr);
+        }
+        rb.appendChild(rl);
+        if (m.r.length) cutNote(rb, m, "r");
+      }
+    }
+
     if (!stale) {
       var wb = section(root, "В работе", "w");
       if (!notCollected(wb, m, "w")) {
@@ -501,12 +755,16 @@
           var wl = el("div", "list");
           for (var wi = 0; wi < m.w.length; wi++) {
             var wr = el("div", "row doing");
-            wr.appendChild(el("div", "label", m.w[wi].label));
+            var wl1 = el("div", "label open", m.w[wi].label);
+            labels["ctx|" + m.w[wi].key.slice(5)] = "Полностью в чат: " + m.w[wi].label;
+            navTo(wl1, { k: "w", key: m.w[wi].key });
+            wr.appendChild(wl1);
             wr.appendChild(button("start done", "done", m.w[wi].key, "Закончил", sentMap, "Закончил: " + m.w[wi].label, labels));
             wl.appendChild(wr);
           }
           wb.appendChild(wl);
           cutNote(wb, m, "w");
+          if (m.x.wd) wb.appendChild(el("div", "note", "Описания не поместились в снимок у дел: " + m.x.wd + " — на странице дела «Полностью — в чат»."));
         } else if (m.wOld) {
           var wc = el("div", "card doing");
           wc.appendChild(el("div", "label", m.wOld.label));
@@ -603,7 +861,11 @@
     } else if (d.state === "bad") {
       renderError(root, "bad", "Снимок не читается — обнови: напиши боту любое сообщение и открой кнопку «Exocortex» снова.");
     } else {
-      renderSnapshot(root, model(d.obj), Date.now());
+      CUR = { root: root, m: model(d.obj), now: Date.now() };
+      if (tg && tg.BackButton && typeof tg.BackButton.onClick === "function") {
+        try { tg.BackButton.onClick(function () { if (VIEW) go(null); }); } catch (e) { /* старый клиент */ }
+      }
+      go(null);
     }
   }
 
