@@ -1,0 +1,578 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="exo-miniapp" content="exo-miniapp-app v1">
+<meta name="referrer" content="no-referrer">
+<title>Exocortex</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<!--
+  Мини-приложение личного бота Exocortex — экран «Сегодня» (страница без данных).
+  Данные приходят только во фрагменте адреса (#exo=1.<base64url JSON>), на сервер он не уходит.
+  Нажатие уходит боту через Telegram.WebApp.sendData: {"v":1,"a":"<ключ кнопки>","t":<мс касания>}.
+-->
+<style>
+  :root {
+    color-scheme: light dark;
+    --fb-bg: #ffffff; --fb-text: #111111; --fb-hint: #707579; --fb-link: #2481cc;
+    --fb-button: #2481cc; --fb-button-text: #ffffff; --fb-section: #f1f1f4; --fb-accent: #2481cc;
+    --fb-danger: #d14e4e; --fb-warn-bg: #fff4d6; --fb-warn-text: #6b4e00;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fb-bg: #17212b; --fb-text: #f5f5f5; --fb-hint: #8b9aa7; --fb-link: #6ab3f3;
+      --fb-button: #5288c1; --fb-button-text: #ffffff; --fb-section: #232e3c; --fb-accent: #6ab3f3;
+      --fb-danger: #ec6a6a; --fb-warn-bg: #3d3420; --fb-warn-text: #f3d98b;
+    }
+  }
+  :root[data-scheme="light"] {
+    --fb-bg: #ffffff; --fb-text: #111111; --fb-hint: #707579; --fb-link: #2481cc;
+    --fb-button: #2481cc; --fb-button-text: #ffffff; --fb-section: #f1f1f4; --fb-accent: #2481cc;
+    --fb-danger: #d14e4e; --fb-warn-bg: #fff4d6; --fb-warn-text: #6b4e00;
+  }
+  :root[data-scheme="dark"] {
+    --fb-bg: #17212b; --fb-text: #f5f5f5; --fb-hint: #8b9aa7; --fb-link: #6ab3f3;
+    --fb-button: #5288c1; --fb-button-text: #ffffff; --fb-section: #232e3c; --fb-accent: #6ab3f3;
+    --fb-danger: #ec6a6a; --fb-warn-bg: #3d3420; --fb-warn-text: #f3d98b;
+  }
+  :root {
+    --bg: var(--tg-theme-bg-color, var(--fb-bg));
+    --text: var(--tg-theme-text-color, var(--fb-text));
+    --hint: var(--tg-theme-hint-color, var(--fb-hint));
+    --link: var(--tg-theme-link-color, var(--fb-link));
+    --button: var(--tg-theme-button-color, var(--fb-button));
+    --button-text: var(--tg-theme-button-text-color, var(--fb-button-text));
+    --section: var(--tg-theme-secondary-bg-color, var(--fb-section));
+    --accent: var(--tg-theme-accent-text-color, var(--fb-accent));
+    --danger: var(--tg-theme-destructive-text-color, var(--fb-danger));
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: 12px calc(12px + env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px))
+             calc(12px + env(safe-area-inset-left, 0px));
+    -webkit-text-size-adjust: 100%;
+    overflow-wrap: anywhere;
+  }
+  h1 { font-size: 20px; margin: 0; }
+  .meta { color: var(--hint); font-size: 14px; margin: 2px 0 12px; }
+  h2 {
+    font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+    color: var(--hint); margin: 20px 0 8px;
+  }
+  .card { background: var(--section); border-radius: 14px; padding: 14px; }
+  .doing .label { font-size: 18px; font-weight: 600; }
+  .sub { color: var(--hint); font-size: 14px; margin-top: 4px; }
+  .banner { border-radius: 14px; padding: 12px 14px; margin: 0 0 12px; font-size: 15px; }
+  .banner.warn { background: var(--fb-warn-bg); color: var(--fb-warn-text); }
+  .banner.info { background: var(--section); color: var(--text); }
+  .banner.error { background: var(--section); color: var(--danger); }
+  .empty { color: var(--hint); font-size: 15px; padding: 4px 2px; }
+  .note { color: var(--hint); font-size: 13px; margin-top: 6px; }
+  .list { display: flex; flex-direction: column; gap: 8px; }
+  .row {
+    display: flex; align-items: center; gap: 10px;
+    background: var(--section); border-radius: 12px; padding: 6px 6px 6px 14px; min-height: 56px;
+  }
+  .row .label { flex: 1 1 auto; min-width: 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); gap: 8px; }
+  button {
+    font: inherit; color: inherit; border: 0; border-radius: 12px; cursor: pointer;
+    -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  }
+  button:disabled { opacity: .45; cursor: default; }
+  button:not(:disabled):active { transform: scale(.97); }
+  .mark {
+    min-height: 56px; padding: 10px 12px; text-align: left; font-size: 16px;
+    background: var(--section); color: var(--text);
+  }
+  .mark.hint {
+    background: transparent; color: var(--accent);
+    border: 2px dashed var(--accent);
+  }
+  .start, .answer {
+    min-height: 44px; min-width: 88px; padding: 10px 14px; font-size: 16px; font-weight: 600;
+    background: var(--button); color: var(--button-text); flex: 0 0 auto;
+  }
+  .card + .card { margin-top: 8px; }
+  .answers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .answers .answer { flex: 1 1 auto; }
+  .sent { display: block; font-size: 12px; color: var(--hint); margin-top: 2px; font-weight: 400; }
+  .start .sent, .answer .sent { color: inherit; opacity: .8; }
+  .ev { display: flex; gap: 10px; padding: 6px 2px; font-size: 15px; }
+  .ev .when { color: var(--hint); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+  #status:empty { display: none; }
+  #status {
+    position: sticky; bottom: 0; margin: 16px -4px 0; padding: 12px 14px; border-radius: 12px;
+    background: var(--section); color: var(--text); font-size: 15px;
+  }
+</style>
+</head>
+<body>
+<div id="root" data-screen="loading">
+  <h1>Exocortex</h1>
+  <div class="meta" id="meta">Загрузка…</div>
+  <noscript><div class="banner error">Страница работает только с включённым JavaScript.</div></noscript>
+</div>
+<div id="status" role="status" aria-live="polite"></div>
+<script id="exo-app">
+(function () {
+  "use strict";
+
+  // ---- параметры страницы --------------------------------------------------------------------
+  var STALE_MIN = 30;          // снимок старше — «обнови: напиши боту» и только постоянные кнопки (митигация RFC)
+  var FUTURE_SKEW_MIN = 5;     // время снимка впереди часов телефона больше чем на столько — снимок не доверенный
+  var PARAM = "exo";           // фрагмент: #exo=1.<base64url JSON>[&tgWebApp…]
+  var FORMAT = "1";            // версия кодировки снимка
+  var KEY_MAX = 64;            // ключ кнопки = callback_data кнопки чата, предел Telegram (байт)
+  var DATA_MAX = 4096;         // предел sendData (байт)
+  var UNLOCK_MS = 4000;        // окно не закрылось после sendData — вернуть кнопки
+  var SENT_STORE = "exo-miniapp-sent-v1";
+  var SENT_KEEP_MS = 24 * 3600 * 1000;
+  var SENT_MAX = 30;
+  var LABEL_MAX = 100;         // бот режет метки до 40 знаков, текст вопроса до 80; страница — страховка от чужого адреса
+  var CAP = { f: 40, h: 10, n: 30, q: 10, opts: 10, e: 10 };   // элементов в разделе, сверх — не рисуются
+
+  var UID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+  var RE_AP = new RegExp("^ap\\|" + UID + "$");
+  var RE_START = new RegExp("^start\\|" + UID + "$");
+  var RE_MED = new RegExp("^mi\\|" + UID + "\\|[0-9]{8}$");
+  var SECTION_NAMES = { w: "дело в работе", f: "постоянные кнопки", h: "подсказки", q: "вопросы",
+                        n: "дела на сегодня", e: "последние события" };
+
+  // ---- окружение -----------------------------------------------------------------------------
+  var tg = (window.Telegram && window.Telegram.WebApp) || null;
+  var canSend = !!(tg && typeof tg.sendData === "function" && tg.platform && tg.platform !== "unknown");
+  var busy = false;
+  var buttons = [];
+
+  function utf8len(s) {
+    var n = 0;
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charCodeAt(i);
+      if (c < 0x80) n += 1;
+      else if (c < 0x800) n += 2;
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) { n += 4; i++; }
+      else n += 3;
+    }
+    return n;
+  }
+
+  function isCheckinKey(k) {
+    var p = k.split("|");
+    return p.length === 3 && p[0].charAt(0) === "c" && !!p[0] && !!p[1] && !!p[2];
+  }
+
+  // Ключ годен для своего раздела: снимок — недоверенный ввод, отдаём боту только ключи известного вида.
+  function wellFormed(k) {
+    for (var i = 0; i < k.length; i++) {
+      var c = k.charCodeAt(i);
+      if (c < 0x20 || c === 0x7f) return false;
+      if (c >= 0xd800 && c <= 0xdbff) {
+        var d = k.charCodeAt(i + 1);
+        if (!(d >= 0xdc00 && d <= 0xdfff)) return false;
+        i++;
+      } else if (c >= 0xdc00 && c <= 0xdfff) return false;
+    }
+    return true;
+  }
+
+  function keyOk(k, kind) {
+    if (typeof k !== "string" || !k || !wellFormed(k) || utf8len(k) > KEY_MAX) return false;
+    if (kind === "ap") return RE_AP.test(k);
+    if (kind === "start") return RE_START.test(k);
+    if (kind === "med") return RE_MED.test(k);
+    if (kind === "checkin") return isCheckinKey(k);
+    return false;
+  }
+
+  function str(v) {
+    if (typeof v !== "string") return "";
+    if (v.length > 4 * LABEL_MAX) v = v.slice(0, 4 * LABEL_MAX);
+    v = v.replace(/\s+/g, " ").replace(/^ | $/g, "");
+    return v.length > LABEL_MAX ? v.slice(0, LABEL_MAX - 1) + "…" : v;
+  }
+
+  // ---- разбор фрагмента ----------------------------------------------------------------------
+  function readParam(hash) {
+    var body = String(hash || "");
+    if (body.charAt(0) === "#") body = body.slice(1);
+    if (!body) return null;
+    var parts = body.split("&");
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i], eq = p.indexOf("=");
+      var k = eq < 0 ? p : p.slice(0, eq);
+      if (k !== PARAM) continue;
+      var v = eq < 0 ? "" : p.slice(eq + 1);
+      try { v = decodeURIComponent(v); } catch (e) { /* оставить как есть: base64url в кодировании не нуждается */ }
+      return v;
+    }
+    return null;
+  }
+
+  function b64urlToText(b64) {
+    if (!/^[A-Za-z0-9_-]*$/.test(b64) || b64.length % 4 === 1) throw new Error("алфавит");
+    var s = b64.replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    var bin = atob(s);
+    if (typeof TextDecoder === "function") {
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    }
+    return decodeURIComponent(escape(bin));
+  }
+
+  // → {state: "none" | "bad" | "version" | "ok", obj?, ver?}
+  function decodeSnapshot(hash) {
+    var v = readParam(hash);
+    if (v === null) return { state: "none" };
+    var dot = v.indexOf(".");
+    if (dot < 0) return { state: "bad" };
+    var ver = v.slice(0, dot);
+    if (ver !== FORMAT) return /^[0-9]+$/.test(ver) ? { state: "version", ver: ver } : { state: "bad" };
+    var o;
+    try { o = JSON.parse(b64urlToText(v.slice(dot + 1))); } catch (e) { return { state: "bad" }; }
+    if (!o || typeof o !== "object" || Array.isArray(o)) return { state: "bad" };
+    if (typeof o.t !== "number" || !isFinite(o.t) || o.t <= 0) return { state: "bad" };
+    return { state: "ok", obj: o };
+  }
+
+  function pairs(list, kind, cap) {
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    for (var i = 0; i < list.length && out.length < cap; i++) {
+      var it = list[i];
+      if (!Array.isArray(it) || it.length < 2) continue;
+      var label = str(it[1]);
+      if (keyOk(it[0], kind) && label) out.push({ key: it[0], label: label });
+    }
+    return out;
+  }
+
+  // Снимок → модель экрана; всё, что не по форме, отбрасывается поэлементно.
+  function model(o) {
+    var m = { t: o.t, w: null, f: pairs(o.f, "ap", CAP.f), h: pairs(o.h, "ap", CAP.h), n: pairs(o.n, "start", CAP.n),
+              q: [], e: [], x: {}, u: {} };
+    if (Array.isArray(o.w) && typeof o.w[0] === "string" && new RegExp("^" + UID + "$").test(o.w[0]) && str(o.w[1])) {
+      var more = typeof o.w[2] === "number" && isFinite(o.w[2]) && o.w[2] > 0 ? Math.floor(o.w[2]) : 0;
+      m.w = { label: str(o.w[1]), more: more };
+    }
+    if (Array.isArray(o.q)) {
+      for (var i = 0; i < o.q.length && m.q.length < CAP.q; i++) {
+        var q = o.q[i];
+        if (!Array.isArray(q) || (q[0] !== "c" && q[0] !== "m")) continue;
+        var opts = pairs(q[2], q[0] === "c" ? "checkin" : "med", CAP.opts);
+        if (opts.length) m.q.push({ kind: q[0], text: str(q[1]) || (q[0] === "c" ? "Как ты?" : "Препарат"), opts: opts });
+      }
+    }
+    if (Array.isArray(o.e)) {
+      for (var j = 0; j < o.e.length && m.e.length < CAP.e; j++) {
+        var ev = o.e[j];
+        if (Array.isArray(ev) && str(ev[1])) m.e.push({ when: str(ev[0]), text: str(ev[1]) });
+      }
+    }
+    if (o.x && typeof o.x === "object" && !Array.isArray(o.x)) {
+      for (var k in o.x) {
+        if (Object.prototype.hasOwnProperty.call(SECTION_NAMES, k) && typeof o.x[k] === "number" && o.x[k] > 0) {
+          m.x[k] = Math.floor(o.x[k]);
+        }
+      }
+    }
+    if (Array.isArray(o.u)) {
+      for (var z = 0; z < o.u.length; z++) {
+        if (Object.prototype.hasOwnProperty.call(SECTION_NAMES, o.u[z])) m.u[o.u[z]] = true;
+      }
+    }
+    return m;
+  }
+
+  // ---- отправленное с этой страницы после снимка (sendData закрывает окно; снимок до ответа бота прежний) ----
+  function sentLoad() {
+    try {
+      var a = JSON.parse(window.localStorage.getItem(SENT_STORE) || "[]");
+      return Array.isArray(a) ? a.filter(function (s) {
+        return s && typeof s.a === "string" && typeof s.t === "number";
+      }) : [];
+    } catch (e) { return []; }
+  }
+
+  // Хранятся только ключ и время касания (подпись берётся из снимка): хранилище общее для всего сайта.
+  function sentSave(key, t) {
+    try {
+      var a = sentLoad().filter(function (s) { return t - s.t < SENT_KEEP_MS; });
+      a.push({ a: key, t: t });
+      window.localStorage.setItem(SENT_STORE, JSON.stringify(a.slice(-SENT_MAX)));
+    } catch (e) { /* хранилища нет — без отметок «отправлено» */ }
+  }
+
+  // Окно не закрылось ⇒ sendData не сработал (Telegram не бросает) ⇒ отметка «отправлено» была бы ложной.
+  function sentDrop(key, t) {
+    try {
+      var a = sentLoad().filter(function (s) { return !(s.a === key && s.t === t); });
+      window.localStorage.setItem(SENT_STORE, JSON.stringify(a));
+    } catch (e) { /* хранилища нет */ }
+  }
+
+  // ---- отрисовка (только textContent: из снимка ничего не вставляется как HTML) ----------------
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
+  function hm(ms) { var d = new Date(ms); return pad2(d.getHours()) + ":" + pad2(d.getMinutes()); }
+
+  function setStatus(text) { document.getElementById("status").textContent = text || ""; }
+
+  function lockAll(lock) {
+    for (var i = 0; i < buttons.length; i++) buttons[i].disabled = lock || !canSend;
+  }
+
+  function send(key, label) {
+    // label — только для строки статуса, в хранилище не пишется
+    if (!canSend || busy) return;
+    var t = Date.now();
+    var payload = JSON.stringify({ v: 1, a: key, t: t });
+    if (utf8len(payload) > DATA_MAX) { setStatus("Не отправлено: слишком длинный ключ."); return; }
+    busy = true;
+    lockAll(true);
+    try {
+      tg.sendData(payload);      // при успехе Telegram закрывает мини-приложение
+    } catch (e) {
+      busy = false;
+      lockAll(false);
+      setStatus("Не ушло боту: " + (e && e.message ? e.message : String(e)));
+      return;
+    }
+    sentSave(key, t);
+    setStatus("Отправлено боту: " + label);
+    setTimeout(function () {
+      sentDrop(key, t);
+      busy = false;
+      lockAll(false);
+      setStatus("Окно не закрылось — похоже, нажатие не ушло. Открой мини-приложение кнопкой «Exocortex» под полем ввода и нажми снова.");
+    }, UNLOCK_MS);
+  }
+
+  function button(cls, kind, key, label, sentMap, sentLabel, labels) {
+    labels[key] = sentLabel || label;
+    var b = el("button", cls);
+    b.type = "button";
+    b.setAttribute("data-key", key);
+    b.setAttribute("data-kind", kind);
+    b.appendChild(el("span", "", label));
+    var s = sentMap[key];
+    if (s) b.appendChild(el("span", "sent", "✓ отправлено в " + hm(s)));
+    b.disabled = !canSend;
+    b.addEventListener("click", function () { send(key, sentLabel || label); });
+    buttons.push(b);
+    return b;
+  }
+
+  function section(parent, title, id) {
+    var h = el("h2", "", title);
+    parent.appendChild(h);
+    var box = el("div", "");
+    box.setAttribute("data-section", id);
+    parent.appendChild(box);
+    return box;
+  }
+
+  function cutNote(box, m, k) {
+    if (m.x[k]) box.appendChild(el("div", "note", "Не поместилось в снимок: ещё " + m.x[k] + "."));
+  }
+
+  // Раздел пуст, потому что бюджет снимка снял его целиком: это не «пусто».
+  function allCut(box, m, k) {
+    if (!m.x[k]) return false;
+    box.appendChild(el("div", "empty", "Не поместилось в снимок: " + m.x[k] + ". Список длиннее, чем помещается в кнопку."));
+    return true;
+  }
+
+  function notCollected(box, m, k) {
+    if (m.u[k]) box.appendChild(el("div", "empty", "Не собрано: " + SECTION_NAMES[k] + " (бот не смог прочитать граф)."));
+    return !!m.u[k];
+  }
+
+  function header(root, metaText) {
+    root.textContent = "";
+    root.appendChild(el("h1", "", "Exocortex"));
+    root.appendChild(el("div", "meta", metaText));
+  }
+
+  function noSendBanner(root) {
+    if (!canSend) {
+      root.appendChild(el("div", "banner info",
+        "Страница открыта не из Telegram — нажатия отсюда не уходят. Открой её кнопкой «Exocortex» под полем ввода в чате с ботом."));
+    }
+  }
+
+  function renderError(root, screen, text) {
+    root.setAttribute("data-screen", screen);
+    header(root, "");
+    root.appendChild(el("div", "banner error", text));
+    noSendBanner(root);
+  }
+
+  function renderSnapshot(root, m, now) {
+    var ageMin = (now - m.t * 1000) / 60000;
+    var future = ageMin < -FUTURE_SKEW_MIN;
+    var stale = ageMin > STALE_MIN || future;
+    var sentMap = {}, sentAfter = [], labels = {};
+    var sent = sentLoad();
+    for (var i = 0; i < sent.length; i++) {
+      var s = sent[i];
+      if (s.t > m.t * 1000 && now - s.t < SENT_KEEP_MS) { sentMap[s.a] = s.t; sentAfter.push(s); }
+    }
+    root.setAttribute("data-screen", stale ? "stale" : "ok");
+    var ago = Math.max(0, Math.round(ageMin));
+    header(root, "Снимок от " + hm(m.t * 1000) +
+      (future ? " · впереди часов телефона" : ago ? " · " + ago + " мин назад" : " · только что"));
+    noSendBanner(root);
+
+    if (future) {
+      root.appendChild(el("div", "banner warn",
+        "Время снимка впереди часов телефона — часы расходятся; обнови: напиши боту любое сообщение. Пока — только постоянные кнопки."));
+    } else if (stale) {
+      root.appendChild(el("div", "banner warn",
+        "Снимок устарел — обнови: напиши боту любое сообщение, и кнопка «Exocortex» откроет свежий. Пока — только постоянные кнопки."));
+    }
+
+    if (!stale && (m.q.length || m.u.q || m.x.q)) {
+      var qb = section(root, "Ждёт ответа", "q");
+      if (!notCollected(qb, m, "q") && !m.q.length) allCut(qb, m, "q");
+      for (var qi = 0; qi < m.q.length; qi++) {
+        var q = m.q[qi], card = el("div", "card");
+        card.setAttribute("data-q", q.kind);
+        card.appendChild(el("div", "label", q.text));
+        var ans = el("div", "answers");
+        for (var oi = 0; oi < q.opts.length; oi++) {
+          ans.appendChild(button("answer", q.kind === "c" ? "checkin" : "med", q.opts[oi].key, q.opts[oi].label, sentMap,
+                                q.text + ": " + q.opts[oi].label, labels));
+        }
+        card.appendChild(ans);
+        qb.appendChild(card);
+      }
+      if (m.q.length) cutNote(qb, m, "q");
+    }
+
+    if (!stale) {
+      var wb = section(root, "В работе", "w");
+      if (!notCollected(wb, m, "w")) {
+        if (m.w) {
+          var wc = el("div", "card doing");
+          wc.appendChild(el("div", "label", m.w.label));
+          if (m.w.more) wc.appendChild(el("div", "sub", "И ещё в работе: " + m.w.more));
+          wb.appendChild(wc);
+        } else if (!allCut(wb, m, "w")) {
+          wb.appendChild(el("div", "empty", "Сейчас ничего не начато."));
+        }
+      }
+
+      var nb = section(root, "Дела на сегодня", "n");
+      if (!notCollected(nb, m, "n")) {
+        if (m.n.length) {
+          var list = el("div", "list");
+          for (var ni = 0; ni < m.n.length; ni++) {
+            var row = el("div", "row");
+            row.appendChild(el("div", "label", m.n[ni].label));
+            row.appendChild(button("start", "start", m.n[ni].key, "Начал", sentMap, "Начал: " + m.n[ni].label, labels));
+            list.appendChild(row);
+          }
+          nb.appendChild(list);
+          cutNote(nb, m, "n");
+        } else if (!allCut(nb, m, "n")) {
+          nb.appendChild(el("div", "empty", "На сегодня дел нет."));
+        }
+      }
+    }
+
+    var fb = section(root, "Отметки", "f");
+    if (!notCollected(fb, m, "f")) {
+      if (m.f.length) {
+        var fg = el("div", "grid");
+        for (var fi = 0; fi < m.f.length; fi++) fg.appendChild(button("mark fixed", "ap", m.f[fi].key, m.f[fi].label, sentMap, null, labels));
+        fb.appendChild(fg);
+        cutNote(fb, m, "f");
+      } else if (!allCut(fb, m, "f")) {
+        fb.appendChild(el("div", "empty", "Постоянный список пуст."));
+      }
+    }
+
+    if (!stale && (m.h.length || m.u.h || m.x.h)) {
+      var hb = section(root, "Подсказки", "h");
+      if (!notCollected(hb, m, "h") && !(!m.h.length && allCut(hb, m, "h"))) {
+        var hg = el("div", "grid");
+        for (var hi = 0; hi < m.h.length; hi++) hg.appendChild(button("mark hint", "ap", m.h[hi].key, m.h[hi].label, sentMap, null, labels));
+        hb.appendChild(hg);
+        hb.appendChild(el("div", "note", "Подсказки — по последней отметке и часу дня; постоянные кнопки выше."));
+        if (m.h.length) cutNote(hb, m, "h");
+      }
+    }
+
+    if (sentAfter.length) {
+      var sb = section(root, "Отправлено после снимка", "s");
+      for (var si = sentAfter.length - 1; si >= 0; si--) {
+        var sr = el("div", "ev");
+        sr.appendChild(el("span", "when", hm(sentAfter[si].t)));
+        sr.appendChild(el("span", "", labels[sentAfter[si].a] || "нажатие с этой страницы"));
+        sb.appendChild(sr);
+      }
+    }
+
+    if (!stale && (m.e.length || m.u.e || m.x.e)) {
+      var eb = section(root, "Что было", "e");
+      if (!notCollected(eb, m, "e") && !(!m.e.length && allCut(eb, m, "e"))) {
+        for (var ei = 0; ei < m.e.length; ei++) {
+          var er = el("div", "ev");
+          er.appendChild(el("span", "when", m.e[ei].when));
+          er.appendChild(el("span", "", m.e[ei].text));
+          eb.appendChild(er);
+        }
+        if (m.e.length) cutNote(eb, m, "e");
+      }
+    }
+  }
+
+  function main() {
+    var root = document.getElementById("root");
+    buttons = [];
+    if (tg) {
+      try { tg.ready(); } catch (e) { /* без Telegram */ }
+      try { tg.expand(); } catch (e) { /* без Telegram */ }
+      try { if (typeof tg.disableVerticalSwipes === "function") tg.disableVerticalSwipes(); } catch (e) { /* старый клиент */ }
+      if (tg.colorScheme === "dark" || tg.colorScheme === "light") {
+        document.documentElement.setAttribute("data-scheme", tg.colorScheme);
+      }
+    }
+    var d = decodeSnapshot(location.hash);
+    if (d.state === "none") {
+      renderError(root, "none",
+        "Нет данных: открой мини-приложение кнопкой «Exocortex» под полем ввода в чате с ботом — она приносит снимок.");
+    } else if (d.state === "version") {
+      renderError(root, "version",
+        "Снимок новее этой страницы (формат " + d.ver + ") — обнови страницу: закрой мини-приложение и открой заново.");
+    } else if (d.state === "bad") {
+      renderError(root, "bad", "Снимок не читается — обнови: напиши боту любое сообщение и открой кнопку «Exocortex» снова.");
+    } else {
+      renderSnapshot(root, model(d.obj), Date.now());
+    }
+  }
+
+  try {
+    main();
+  } catch (e) {
+    try {
+      renderError(document.getElementById("root"), "crash",
+        "Страница не смогла показать снимок — напиши боту любое сообщение и открой кнопку «Exocortex» снова.");
+    } catch (e2) { /* дальше некуда */ }
+  }
+})();
+</script>
+</body>
+</html>
