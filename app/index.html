@@ -11,6 +11,8 @@
   Мини-приложение личного бота Exocortex — экран «Сегодня» (страница без данных).
   Данные приходят только во фрагменте адреса (#exo=1.<base64url JSON>), на сервер он не уходит.
   Нажатие уходит боту через Telegram.WebApp.sendData: {"v":1,"a":"<ключ кнопки>","t":<мс касания>}.
+  «В работе» — все дела списком [["done|<uid>","<метка>"],…] с кнопкой «Закончил»; прежняя форма снимка (одно дело
+  ["<uid>","<метка>",<ещё N>]) тоже читается — снимок бота до перезапуска.
 -->
 <style>
   :root {
@@ -66,7 +68,7 @@
     color: var(--hint); margin: 20px 0 8px;
   }
   .card { background: var(--section); border-radius: 14px; padding: 14px; }
-  .doing .label { font-size: 18px; font-weight: 600; }
+  .card.doing .label { font-size: 18px; font-weight: 600; }
   .sub { color: var(--hint); font-size: 14px; margin-top: 4px; }
   .banner { border-radius: 14px; padding: 12px 14px; margin: 0 0 12px; font-size: 15px; }
   .banner.warn { background: var(--fb-warn-bg); color: var(--fb-warn-text); }
@@ -79,7 +81,7 @@
     display: flex; align-items: center; gap: 10px;
     background: var(--section); border-radius: 12px; padding: 6px 6px 6px 14px; min-height: 56px;
   }
-  .row .label { flex: 1 1 auto; min-width: 0; }
+  .row .label { flex: 1 1 auto; min-width: 0; }   /* длинная подпись переносится строками, кнопку не сжимает */
   /* grid-auto-rows с явным минимумом: без него WebKit (Telegram на macOS) после расширения окна оставляет строкам высоту
      прежней ширины, и подпись в три строки свисает ниже кнопки */
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(136px, 1fr)); grid-auto-rows: minmax(56px, auto); gap: 8px; }
@@ -144,14 +146,15 @@
   var SENT_STORE = "exo-miniapp-sent-v1";
   var SENT_KEEP_MS = 24 * 3600 * 1000;
   var SENT_MAX = 30;
-  var LABEL_MAX = 100;         // бот режет метки до 40 знаков, текст вопроса до 80; страница — страховка от чужого адреса
-  var CAP = { f: 40, h: 10, n: 30, q: 10, opts: 10, e: 10 };   // элементов в разделе, сверх — не рисуются
+  var LABEL_MAX = 100;         // бот режет метки до 100 знаков, текст вопроса до 80; страница — страховка от чужого адреса
+  var CAP = { w: 30, f: 40, h: 10, n: 30, q: 10, opts: 10, e: 10 };   // элементов в разделе, сверх — не рисуются
 
   var UID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
   var RE_AP = new RegExp("^ap\\|" + UID + "$");
   var RE_START = new RegExp("^start\\|" + UID + "$");
+  var RE_DONE = new RegExp("^done\\|" + UID + "$");
   var RE_MED = new RegExp("^mi\\|" + UID + "\\|[0-9]{8}$");
-  var SECTION_NAMES = { w: "дело в работе", f: "постоянные кнопки", h: "подсказки", q: "вопросы",
+  var SECTION_NAMES = { w: "дела в работе", f: "постоянные кнопки", h: "подсказки", q: "вопросы",
                         n: "дела на сегодня", e: "последние события" };
 
   // ---- окружение -----------------------------------------------------------------------------
@@ -195,6 +198,7 @@
     if (typeof k !== "string" || !k || !wellFormed(k) || utf8len(k) > KEY_MAX) return false;
     if (kind === "ap") return RE_AP.test(k);
     if (kind === "start") return RE_START.test(k);
+    if (kind === "done") return RE_DONE.test(k);
     if (kind === "med") return RE_MED.test(k);
     if (kind === "checkin") return isCheckinKey(k);
     return false;
@@ -204,7 +208,8 @@
     if (typeof v !== "string") return "";
     if (v.length > 4 * LABEL_MAX) v = v.slice(0, 4 * LABEL_MAX);
     v = v.replace(/\s+/g, " ").replace(/^ | $/g, "");
-    return v.length > LABEL_MAX ? v.slice(0, LABEL_MAX - 1) + "…" : v;
+    var cp = Array.from(v);   // по кодовым точкам, как бот: эмодзи-суррогат не рвётся на границе предела
+    return cp.length > LABEL_MAX ? cp.slice(0, LABEL_MAX - 1).join("") + "…" : v;
   }
 
   // ---- разбор фрагмента ----------------------------------------------------------------------
@@ -266,11 +271,12 @@
 
   // Снимок → модель экрана; всё, что не по форме, отбрасывается поэлементно.
   function model(o) {
-    var m = { t: o.t, w: null, f: pairs(o.f, "ap", CAP.f), h: pairs(o.h, "ap", CAP.h), n: pairs(o.n, "start", CAP.n),
-              q: [], e: [], x: {}, u: {} };
+    var m = { t: o.t, w: pairs(o.w, "done", CAP.w), wOld: null, f: pairs(o.f, "ap", CAP.f), h: pairs(o.h, "ap", CAP.h),
+              n: pairs(o.n, "start", CAP.n), q: [], e: [], x: {}, u: {} };
+    // прежняя форма — одно дело без ключа (снимок бота до перезапуска): только подпись, без «Закончил»
     if (Array.isArray(o.w) && typeof o.w[0] === "string" && new RegExp("^" + UID + "$").test(o.w[0]) && str(o.w[1])) {
       var more = typeof o.w[2] === "number" && isFinite(o.w[2]) && o.w[2] > 0 ? Math.floor(o.w[2]) : 0;
-      m.w = { label: str(o.w[1]), more: more };
+      m.wOld = { label: str(o.w[1]), more: more };
     }
     if (Array.isArray(o.q)) {
       for (var i = 0; i < o.q.length && m.q.length < CAP.q; i++) {
@@ -491,10 +497,20 @@
     if (!stale) {
       var wb = section(root, "В работе", "w");
       if (!notCollected(wb, m, "w")) {
-        if (m.w) {
+        if (m.w.length) {
+          var wl = el("div", "list");
+          for (var wi = 0; wi < m.w.length; wi++) {
+            var wr = el("div", "row doing");
+            wr.appendChild(el("div", "label", m.w[wi].label));
+            wr.appendChild(button("start done", "done", m.w[wi].key, "Закончил", sentMap, "Закончил: " + m.w[wi].label, labels));
+            wl.appendChild(wr);
+          }
+          wb.appendChild(wl);
+          cutNote(wb, m, "w");
+        } else if (m.wOld) {
           var wc = el("div", "card doing");
-          wc.appendChild(el("div", "label", m.w.label));
-          if (m.w.more) wc.appendChild(el("div", "sub", "И ещё в работе: " + m.w.more));
+          wc.appendChild(el("div", "label", m.wOld.label));
+          if (m.wOld.more) wc.appendChild(el("div", "sub", "И ещё в работе: " + m.wOld.more));
           wb.appendChild(wc);
         } else if (!allCut(wb, m, "w")) {
           wb.appendChild(el("div", "empty", "Сейчас ничего не начато."));
