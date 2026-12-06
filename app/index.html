@@ -56,6 +56,10 @@
   html, body { margin: 0; background: var(--bg); color: var(--text); }
   body {
     font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    /* широкое окно: колонка не шире 600 px, по центру (идея 92f9813c п.2) */
+    max-width: 600px;
+    margin-left: auto;
+    margin-right: auto;
     /* простой отступ — всегда; уточнение под вырез экрана — отдельными свойствами: движок без env() отбросит только их */
     padding: 12px 12px 20px;
     padding-right: calc(12px + max(0px, env(safe-area-inset-right, 0px)));
