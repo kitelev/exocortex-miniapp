@@ -56,6 +56,10 @@
   html, body { margin: 0; background: var(--bg); color: var(--text); }
   body {
     font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    /* широкое окно: колонка не шире 600 px, по центру (идея 92f9813c п.2) */
+    max-width: 600px;
+    margin-left: auto;
+    margin-right: auto;
     /* простой отступ — всегда; уточнение под вырез экрана — отдельными свойствами: движок без env() отбросит только их */
     padding: 12px 12px 20px;
     padding-right: calc(12px + max(0px, env(safe-area-inset-right, 0px)));
@@ -454,7 +458,8 @@
   function setStatus(text) { document.getElementById("status").textContent = text || ""; }
 
   function lockAll(lock) {
-    for (var i = 0; i < buttons.length; i++) buttons[i].disabled = lock || !canSend;
+    for (var i = 0; i < buttons.length; i++)
+      buttons[i].disabled = lock || !canSend || buttons[i].getAttribute("data-sentlock") === "1";
   }
 
   function send(key, label) {
@@ -478,7 +483,8 @@
     setTimeout(function () {
       sentDrop(key, t);
       busy = false;
-      lockAll(false);
+      // перерисовка: отметка сброшена, замок вопроса пересчитывается из хранилища (иначе остался бы протухший замок)
+      if (CUR) go(VIEW); else lockAll(false);
       setStatus("Окно не закрылось — похоже, нажатие не ушло. Открой мини-приложение кнопкой «Exocortex» под полем ввода и нажми снова.");
     }, UNLOCK_MS);
   }
@@ -717,11 +723,22 @@
         card.setAttribute("data-q", q.kind);
         card.appendChild(el("div", "label", q.text));
         var ans = el("div", "answers");
+        var answeredAt = 0;
         for (var oi = 0; oi < q.opts.length; oi++) {
           ans.appendChild(button("answer", q.kind === "c" ? "checkin" : "med", q.opts[oi].key, q.opts[oi].label, sentMap,
                                 q.text + ": " + q.opts[oi].label, labels));
+          if (sentMap[q.opts[oi].key]) answeredAt = Math.max(answeredAt, sentMap[q.opts[oi].key]);
         }
         card.appendChild(ans);
+        // ответ уже ушёл после снимка: вопрос заперт целиком — дважды не ответить, состояние видно до следующего снимка
+        if (answeredAt) {
+          card.className = "card answered";
+          for (var bi = 0; bi < ans.children.length; bi++) {
+            ans.children[bi].disabled = true;
+            ans.children[bi].setAttribute("data-sentlock", "1");
+          }
+          card.appendChild(el("div", "note", "Ответ отправлен в " + hm(answeredAt) + " — ждём следующий снимок."));
+        }
         qb.appendChild(card);
       }
       if (m.q.length) cutNote(qb, m, "q");
