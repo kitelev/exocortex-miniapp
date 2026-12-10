@@ -11,6 +11,7 @@
   Мини-приложение личного бота Exocortex — экран «Сегодня» (страница без данных).
   Данные приходят только во фрагменте адреса (#exo=1.<base64url JSON>), на сервер он не уходит.
   Нажатие уходит боту через Telegram.WebApp.sendData: {"v":1,"a":"<ключ кнопки>","t":<мс касания>}.
+  «↻ Обновить» (ключ refresh) — бот собирает свежий снимок и присылает в чат новую кнопку «Exocortex».
   «В работе» — все дела списком [["done|<uid>","<метка>"(,"<начало описания>","<последняя строка>")],…] с кнопкой
   «Закончил»; нажатие на название открывает страницу дела (описание, «Полностью — в чат» = ключ ctx|<uid>, «Закончил»).
   Прежняя форма снимка (одно дело ["<uid>","<метка>",<ещё N>]) тоже читается — снимок бота до перезапуска.
@@ -70,6 +71,10 @@
   }
   h1 { font-size: 20px; margin: 0; }
   .meta { color: var(--hint); font-size: 14px; margin: 2px 0 12px; }
+  .refresh {
+    display: block; width: 100%; min-height: 44px; margin: 0 0 12px; padding: 8px 12px; font-size: 16px;
+    background: var(--section); color: var(--link);
+  }
   h2 {
     font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
     color: var(--hint); margin: 20px 0 8px;
@@ -173,6 +178,7 @@
   var FUTURE_SKEW_MIN = 5;     // время снимка впереди часов телефона больше чем на столько — снимок не доверенный
   var PARAM = "exo";           // фрагмент: #exo=1.<base64url JSON>[&tgWebApp…]
   var FORMAT = "1";            // версия кодировки снимка
+  var REFRESH_KEY = "refresh";  // ключ кнопки «Обновить» — разбирает бот (miniapp_wad)
   var KEY_MAX = 64;            // ключ кнопки = callback_data кнопки чата, предел Telegram (байт)
   var DATA_MAX = 4096;         // предел sendData (байт)
   var UNLOCK_MS = 4000;        // окно не закрылось после sendData — вернуть кнопки
@@ -478,7 +484,7 @@
       setStatus("Не ушло боту: " + (e && e.message ? e.message : String(e)));
       return;
     }
-    sentSave(key, t);
+    if (key !== REFRESH_KEY) sentSave(key, t);   // обновление — не запись, в «Отправлено после снимка» не идёт
     setStatus("Отправлено боту: " + label);
     setTimeout(function () {
       sentDrop(key, t);
@@ -517,6 +523,17 @@
     b.addEventListener("click", function () { send(key, sentLabel || label); });
     buttons.push(b);
     return b;
+  }
+
+  // «Обновить»: свежих данных у страницы нет (всё — в адресе), поэтому просит бота прислать новую кнопку.
+  function refreshButton(root) {
+    var b = el("button", "refresh", "↻ Обновить");
+    b.type = "button";
+    b.setAttribute("data-act", "refresh");   // служебная: не data-key (не кнопка снимка)
+    b.disabled = !canSend || busy;
+    b.addEventListener("click", function () { send(REFRESH_KEY, "обновить"); });
+    buttons.push(b);
+    root.appendChild(b);
   }
 
   function section(parent, title, id) {
@@ -706,13 +723,14 @@
     header(root, "Снимок от " + hm(m.t * 1000) +
       (future ? " · впереди часов телефона" : ago ? " · " + ago + " мин назад" : " · только что"));
     noSendBanner(root);
+    refreshButton(root);
 
     if (future) {
       root.appendChild(el("div", "banner warn",
-        "Время снимка впереди часов телефона — часы расходятся; обнови: напиши боту любое сообщение. Пока — только постоянные кнопки."));
+        "Время снимка впереди часов телефона — часы расходятся; обнови: напиши боту любое сообщение или нажми «↻ Обновить». Пока — только постоянные кнопки."));
     } else if (stale) {
       root.appendChild(el("div", "banner warn",
-        "Снимок устарел — обнови: напиши боту любое сообщение, и кнопка «Exocortex» откроет свежий. Пока — только постоянные кнопки."));
+        "Снимок устарел — обнови: напиши боту любое сообщение или нажми «↻ Обновить», и кнопка «Exocortex» откроет свежий. Пока — только постоянные кнопки."));
     }
 
     if (!stale && (m.q.length || m.u.q || m.x.q)) {
@@ -877,6 +895,7 @@
         "Снимок новее этой страницы (формат " + d.ver + ") — обнови страницу: закрой мини-приложение и открой заново.");
     } else if (d.state === "bad") {
       renderError(root, "bad", "Снимок не читается — обнови: напиши боту любое сообщение и открой кнопку «Exocortex» снова.");
+      refreshButton(root);
     } else {
       CUR = { root: root, m: model(d.obj), now: Date.now() };
       if (tg && tg.BackButton && typeof tg.BackButton.onClick === "function") {
