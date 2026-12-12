@@ -227,7 +227,7 @@
   var LIVE_STORE = "exo-miniapp-live-v1";   // последний ответ службы {a: ответ, s: мс сохранения}
   var LIVE_FORMAT = 1;         // версия ответа службы (поле f)
   var LIVE_POLL_MS = 15 * 1000;             // опрос свежего ответа после открытия
-  var LIVE_POLL_MAX_MS = 7 * 60 * 1000;     // окно сборки бота 5 мин + сама сборка — дольше не ждём
+  var LIVE_POLL_MAX_MS = 510 * 1000;       // дольше не ждём: тик бота до 50 с + окно сборки 5 мин + сборка до 2 мин
   var LIVE_TIMEOUT_MS = 10 * 1000;          // один запрос к службе
   var RE_SVC = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?(\/[A-Za-z0-9._~-]+)*\/?$/;
 
@@ -634,7 +634,7 @@
   }
 
   function cutNote(box, m, k) {
-    if (m.x[k]) box.appendChild(el("div", "note", "Не поместилось в снимок: ещё " + m.x[k] + "."));
+    if (m.x[k]) box.appendChild(el("div", "note", (m.live ? "Не показано: ещё " : "Не поместилось в снимок: ещё ") + m.x[k] + "."));
   }
 
   // Раздел пуст, потому что бюджет снимка снял его целиком: это не «пусто».
@@ -1115,13 +1115,21 @@
       }
     }
     m.pull = typeof o.pull === "number" && isFinite(o.pull) && o.pull > 0 ? o.pull : null;
+    m.live = true;
     return { state: "ok", m: m };
+  }
+
+  // сохранённое привязано к адресу службы и пользователю Telegram: ответ, полученный с чужого адреса (чужая кнопка меню
+  // на эту публичную страницу) или другим пользователем, за «сохранённое» не выдаётся
+  function liveOwner() {
+    var u = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+    return u && typeof u.id === "number" ? u.id : null;
   }
 
   function liveLoad() {
     try {
       var o = JSON.parse(window.localStorage.getItem(LIVE_STORE) || "null");
-      if (o && typeof o === "object" && typeof o.s === "number") {
+      if (o && typeof o === "object" && typeof o.s === "number" && o.svc === LIVE.svc && o.u === liveOwner()) {
         var lm = liveModel(o.a);
         if (lm.state === "ok") return { m: lm.m, a: o.a };
       }
@@ -1130,7 +1138,9 @@
   }
 
   function liveSave(a) {
-    try { window.localStorage.setItem(LIVE_STORE, JSON.stringify({ a: a, s: Date.now() })); } catch (e) { /* без хранилища */ }
+    try {
+      window.localStorage.setItem(LIVE_STORE, JSON.stringify({ a: a, s: Date.now(), svc: LIVE.svc, u: liveOwner() }));
+    } catch (e) { /* без хранилища */ }
   }
 
   // → Promise<{status, body}>; сеть, таймаут — отказ {status: 0}
@@ -1182,7 +1192,7 @@
   function liveWait(state, text) {
     if (Date.now() - LIVE.opened >= LIVE_POLL_MAX_MS) {
       liveRender("late", LIVE.cur
-        ? "Бот не обновил сводку" + liveSavedAt() + "."
+        ? (state === "retry" ? "Mac недоступен" : "Бот не обновил сводку") + liveSavedAt() + "."
         : "Бот так и не собрал сводку — напиши ему или открой кнопку «Exocortex» под полем ввода.", "warn");
       return;
     }
@@ -1213,9 +1223,14 @@
     catch (e) { /* дальше некуда */ }
   }
 
+  // сбой сети ПОСЛЕ входа (смена сети, таймаут) — временный: опрос продолжается до конца окна, а не замирает
+  function liveLost() {
+    liveWait("retry", "Связь с Mac прервалась — пробую ещё…");
+  }
+
   function liveToday() {
     return liveCall("/v1/today", { method: "GET", headers: { "Authorization": "Bearer " + LIVE.token } })
-      .then(liveGot, liveOffline).then(null, liveCrash);
+      .then(liveGot, liveLost).then(null, liveCrash);
   }
 
   function liveMain(root, svc, init) {
