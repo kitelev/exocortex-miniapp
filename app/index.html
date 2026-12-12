@@ -20,6 +20,10 @@
   Формат 2 (#exo=2.…, вид «Сегодня») — только сводка дня, только чтение:
   {"v":"today","t":<сек>,"d":"ГГГГ-ММ-ДД","g":[[группа, метка, сделана],…],"p":[[время, метка, сделана],…],"x"?,"u"?};
   группа — весь день / утро / день / вечер / ночь; время — ЧЧ:ММ либо "" (без времени); единственная кнопка — «Обновить».
+  Живой режим (кнопка меню бота): есть Telegram.WebApp.initData и адрес службы в параметре ?svc=https://… — сводка
+  «Сегодня» приходит со службы на Mac при каждом открытии (вход по initData → токен сессии → GET /v1/today), у строк
+  есть uid ассета; последний ответ хранится на устройстве (localStorage) и показывается с временем, пока свежий не
+  пришёл или если служба недоступна. Адрес службы в странице не записан — он приходит параметром кнопки меню.
 -->
 <style>
   :root {
@@ -218,6 +222,14 @@
   var STEPS_STORE = "exo-miniapp-steps-v1";   // отметки шагов рутины: {uid экземпляра: {d: [номера], t: мс}}
   var STEPS_KEEP_MS = 3 * 24 * 3600 * 1000;
   var STEPS_MAX = 20;
+  // живой режим (кнопка меню бота: есть initData и адрес службы) — данные со службы на Mac при каждом открытии
+  var LIVE_PARAM = "svc";      // адрес службы — параметр адреса кнопки меню (?svc=https://…); в странице его нет
+  var LIVE_STORE = "exo-miniapp-live-v1";   // последний ответ службы {a: ответ, s: мс сохранения}
+  var LIVE_FORMAT = 1;         // версия ответа службы (поле f)
+  var LIVE_POLL_MS = 15 * 1000;             // опрос свежего ответа после открытия
+  var LIVE_POLL_MAX_MS = 510 * 1000;       // дольше не ждём: тик бота до 50 с + окно сборки 5 мин + сборка до 2 мин
+  var LIVE_TIMEOUT_MS = 10 * 1000;          // один запрос к службе
+  var RE_SVC = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?(\/[A-Za-z0-9._~-]+)*\/?$/;
 
   var UID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
   var RE_AP = new RegExp("^ap\\|" + UID + "$");
@@ -622,7 +634,7 @@
   }
 
   function cutNote(box, m, k) {
-    if (m.x[k]) box.appendChild(el("div", "note", "Не поместилось в снимок: ещё " + m.x[k] + "."));
+    if (m.x[k]) box.appendChild(el("div", "note", (m.live ? "Не показано: ещё " : "Не поместилось в снимок: ещё ") + m.x[k] + "."));
   }
 
   // Раздел пуст, потому что бюджет снимка снял его целиком: это не «пусто».
@@ -973,26 +985,33 @@
     return h < DAY_START_H ? "ночь" : h < 6 ? null : h < 12 ? "утро" : h < 18 ? "день" : "вечер";
   }
 
-  function todayItem(time, label, done) {
+  function todayItem(time, label, done, uid) {
     var r = el("div", done === 1 || done === true ? "item done" : "item");
     r.setAttribute("data-done", done === 1 || done === true ? "1" : done === null ? "-" : "0");
+    if (uid) r.setAttribute("data-uid", uid);   // живой режим: строка знает свой ассет (экран задачи — Ф2)
     if (time !== null) r.appendChild(el("span", "when", time || "—"));
     r.appendChild(el("span", "label", label));
     if (done === 1 || done === true) r.appendChild(el("span", "check", "✓"));
     return r;
   }
 
-  function renderToday(root, m, now) {
+  // live — живой режим (необязателен): {state, banner, cls, pull} — своя плашка вместо «нажми Обновить», без sendData
+  function renderToday(root, m, now, live) {
     var ageMin = (now - m.t * 1000) / 60000;
     var isToday = m.d === todayYmd(now);
     // устаревшая сводка рисуется целиком — с плашкой, а не урезанной (решение фаундера, RFC Ч5)
     var stale = ageMin > STALE_MIN || ageMin < -FUTURE_SKEW_MIN || !isToday;
     root.setAttribute("data-screen", stale ? "stale" : "ok");
     root.setAttribute("data-view", "today");
+    if (live) root.setAttribute("data-live", live.state);
     root.textContent = "";
     root.appendChild(el("h1", "", dayTitle(m.d)));
-    noSendBanner(root);
-    if (stale) {
+    if (live) {
+      if (live.banner) root.appendChild(el("div", "banner " + (live.cls || "info"), live.banner));
+    } else {
+      noSendBanner(root);
+    }
+    if (stale && !live) {
       root.appendChild(el("div", "banner warn", "Сводка за " + dayTitle(m.d) + " от " + hm(m.t * 1000) + " — нажми «Обновить»."));
     }
 
@@ -1014,7 +1033,7 @@
         if (g === cur) grp.setAttribute("data-now", "1");
         grp.appendChild(el("div", "grp-title", GROUP_TITLES[g] + (g === cur ? " · сейчас" : "")));
         var gl = el("div", "list");
-        for (var gj = 0; gj < items.length; gj++) gl.appendChild(todayItem(null, items[gj].label, items[gj].done));
+        for (var gj = 0; gj < items.length; gj++) gl.appendChild(todayItem(null, items[gj].label, items[gj].done, items[gj].uid));
         grp.appendChild(gl);
         gb.appendChild(grp);
       }
@@ -1033,13 +1052,202 @@
           || (a.i - b.i);
       });
       var pl = el("div", "list");
-      for (var pi = 0; pi < ps.length; pi++) pl.appendChild(todayItem(ps[pi].time, ps[pi].label, ps[pi].done));
+      for (var pi = 0; pi < ps.length; pi++) pl.appendChild(todayItem(ps[pi].time, ps[pi].label, ps[pi].done, ps[pi].uid));
       pb.appendChild(pl);
       cutNote(pb, m, "p");
     }
 
+    if (live) {
+      root.appendChild(el("div", "meta foot", "собрано в " + hm(m.t * 1000) +
+        (typeof live.pull === "number" && live.pull > 0 ? " · синхронизация " + hm(live.pull * 1000) : " · синхронизации ещё не было")));
+      return;
+    }
     root.appendChild(el("div", "meta foot", "снимок от " + hm(m.t * 1000)));
     refreshButton(root);
+  }
+
+  // ---- живой режим (RFC живого мини-приложения, Ф1): данные со службы на Mac при каждом открытии ------------------
+  // Режим выбирается по НАЛИЧИЮ initData (кнопка меню бота) и адреса службы в параметре svc адреса страницы. Кнопка
+  // клавиатуры (initData пуст) идёт прежним путём: снимок в адресе и sendData. Протокол службы — POST /v1/session
+  // {initData} → {token, req}; GET /v1/today (Authorization: Bearer) → {answer}; ответ:
+  // {"v":"today","f":1,"t":<сек сборки>,"b":<сек>,"pull":<сек|null>,"d":"ГГГГ-ММ-ДД","g":[[группа,метка,сделана,uid]],
+  //  "p":[[время,метка,сделана,uid]]}. Открытие просит бота «собери»: страница сразу показывает сохранённое и опрашивает
+  // службу, пока не придёт ответ, собранный не раньше просьбы (req), — не дольше LIVE_POLL_MAX_MS.
+  var RE_UID = new RegExp("^" + UID + "$");
+  var LIVE = null;             // {svc, root, token, req, opened, cur: {m, a} | null}
+
+  function liveSvc() {
+    var q = String(location.search || "");
+    if (q.charAt(0) === "?") q = q.slice(1);
+    var parts = q ? q.split("&") : [];
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i], eq = p.indexOf("=");
+      if ((eq < 0 ? p : p.slice(0, eq)) !== LIVE_PARAM) continue;
+      var v = eq < 0 ? "" : p.slice(eq + 1);
+      try { v = decodeURIComponent(v); } catch (e) { return null; }
+      return RE_SVC.test(v) ? v.replace(/\/$/, "") : null;
+    }
+    return null;
+  }
+
+  function liveInit() {
+    return tg && typeof tg.initData === "string" && tg.initData.length > 0 ? tg.initData : "";
+  }
+
+  function liveUid(v) { return typeof v === "string" && RE_UID.test(v) ? v : null; }
+
+  // ответ службы → {state: "ok", m} | {state: "version" | "bad"}; строки — правилами вида «Сегодня» (todayModel) + uid
+  function liveModel(o) {
+    if (!o || typeof o !== "object" || Array.isArray(o)) return { state: "bad" };
+    if (o.f !== LIVE_FORMAT || o.v !== VIEW_TODAY) return { state: typeof o.f === "number" ? "version" : "bad" };
+    if (typeof o.t !== "number" || !isFinite(o.t) || o.t <= 0) return { state: "bad" };
+    if (typeof o.d !== "string" || !RE_DAY.test(o.d) || !realDay(o.d)) return { state: "bad" };
+    var m = todayModel(o);
+    var k, list, src;
+    for (k = 0; k < 2; k++) {
+      list = k ? m.p : m.g;
+      src = k ? o.p : o.g;
+      for (var i = 0; i < list.length; i++) list[i].uid = liveUid(src[list[i].i][3]);
+      // потолка у ответа нет: сверх CAP_TODAY страница не рисует и говорит, сколько осталось
+      if (Array.isArray(src) && list.length && list.length >= CAP_TODAY[k ? "p" : "g"]) {
+        var rest = src.length - (list[list.length - 1].i + 1);
+        if (rest > 0) m.x[k ? "p" : "g"] = rest;
+      }
+    }
+    m.pull = typeof o.pull === "number" && isFinite(o.pull) && o.pull > 0 ? o.pull : null;
+    m.live = true;
+    return { state: "ok", m: m };
+  }
+
+  // сохранённое привязано к адресу службы и пользователю Telegram: ответ, полученный с чужого адреса (чужая кнопка меню
+  // на эту публичную страницу) или другим пользователем, за «сохранённое» не выдаётся
+  function liveOwner() {
+    var u = tg && tg.initDataUnsafe && tg.initDataUnsafe.user;
+    return u && typeof u.id === "number" ? u.id : null;
+  }
+
+  function liveLoad() {
+    try {
+      var o = JSON.parse(window.localStorage.getItem(LIVE_STORE) || "null");
+      if (o && typeof o === "object" && typeof o.s === "number" && o.svc === LIVE.svc && o.u === liveOwner()) {
+        var lm = liveModel(o.a);
+        if (lm.state === "ok") return { m: lm.m, a: o.a };
+      }
+    } catch (e) { /* хранилище недоступно или испорчено — как будто сохранённого нет */ }
+    return null;
+  }
+
+  function liveSave(a) {
+    try {
+      window.localStorage.setItem(LIVE_STORE, JSON.stringify({ a: a, s: Date.now(), svc: LIVE.svc, u: liveOwner() }));
+    } catch (e) { /* без хранилища */ }
+  }
+
+  // → Promise<{status, body}>; сеть, таймаут — отказ {status: 0}
+  function liveCall(path, opt) {
+    var f = window.fetch;
+    if (typeof f !== "function") return Promise.reject({ status: 0, why: "fetch" });
+    var init = { method: opt.method, headers: opt.headers || {}, mode: "cors", credentials: "omit", cache: "no-store",
+                 referrerPolicy: "no-referrer" };
+    if (opt.body !== undefined) init.body = opt.body;
+    var req = f(LIVE.svc + path, init).then(function (r) {
+      return r.text().then(function (t) {
+        var b = null;
+        try { b = JSON.parse(t); } catch (e) { b = null; }
+        return { status: r.status, body: b };
+      });
+    }, function () { throw { status: 0, why: "сеть" }; });
+    var to = new Promise(function (_ok, fail) {
+      setTimeout(function () { fail({ status: 0, why: "таймаут" }); }, LIVE_TIMEOUT_MS);
+    });
+    return Promise.race([req, to]);
+  }
+
+  function liveRender(state, banner, cls) {
+    var L = LIVE;
+    if (L.cur) {
+      renderToday(L.root, L.cur.m, Date.now(), { state: state, banner: banner, cls: cls, pull: L.cur.m.pull });
+      return;
+    }
+    header(L.root, "");
+    L.root.setAttribute("data-screen", "live-empty");
+    L.root.setAttribute("data-live", state);
+    L.root.appendChild(el("div", "banner " + (cls || "info"), banner));
+  }
+
+  function liveSavedAt() { return LIVE.cur ? " — показано сохранённое от " + hm(LIVE.cur.m.t * 1000) : ""; }
+
+  function liveOffline() {
+    liveRender("offline", LIVE.cur
+      ? "Mac недоступен" + liveSavedAt() + ". Свежее — кнопкой «Exocortex» под полем ввода."
+      : "Mac недоступен, сохранённого нет — нажми кнопку «Exocortex» под полем ввода.", LIVE.cur ? "warn" : "error");
+  }
+
+  function liveRefused(r) {
+    var code = str(r && r.body && typeof r.body.error === "string" ? r.body.error : "код " + (r && r.status));
+    liveRender("denied", "Служба не пустила (" + code + ")" + liveSavedAt() +
+      ". Закрой приложение и открой кнопкой меню заново.", "error");
+  }
+
+  function liveWait(state, text) {
+    if (Date.now() - LIVE.opened >= LIVE_POLL_MAX_MS) {
+      liveRender("late", LIVE.cur
+        ? (state === "retry" ? "Mac недоступен" : "Бот не обновил сводку") + liveSavedAt() + "."
+        : "Бот так и не собрал сводку — напиши ему или открой кнопку «Exocortex» под полем ввода.", "warn");
+      return;
+    }
+    liveRender(state, text, "info");
+    setTimeout(function () { liveToday(); }, LIVE_POLL_MS);
+  }
+
+  function liveGot(r) {
+    if (r.status === 200 && r.body && r.body.answer) {
+      var lm = liveModel(r.body.answer);
+      if (lm.state === "version") {
+        liveRender("version", "Ответ службы новее этой страницы — закрой приложение и открой заново.", "error");
+        return;
+      }
+      if (lm.state !== "ok") { liveWait("bad", "Ответ службы не читается — жду следующий…"); return; }
+      LIVE.cur = { m: lm.m, a: r.body.answer };
+      liveSave(r.body.answer);
+      if (LIVE.req !== null && lm.m.t < LIVE.req) { liveWait("updating", "Обновляю — бот собирает свежую сводку…"); return; }
+      liveRender("fresh", "", "");
+      return;
+    }
+    if (r.status === 503) { liveWait("waiting", "Бот ещё не собрал сводку — жду…"); return; }
+    liveRefused(r);
+  }
+
+  function liveCrash() {
+    try { liveRender("crash", "Страница не смогла показать сводку — закрой приложение и открой заново.", "error"); }
+    catch (e) { /* дальше некуда */ }
+  }
+
+  // сбой сети ПОСЛЕ входа (смена сети, таймаут) — временный: опрос продолжается до конца окна, а не замирает
+  function liveLost() {
+    liveWait("retry", "Связь с Mac прервалась — пробую ещё…");
+  }
+
+  function liveToday() {
+    return liveCall("/v1/today", { method: "GET", headers: { "Authorization": "Bearer " + LIVE.token } })
+      .then(liveGot, liveLost).then(null, liveCrash);
+  }
+
+  function liveMain(root, svc, init) {
+    LIVE = { svc: svc, root: root, token: null, req: null, opened: Date.now(), cur: null };
+    var saved = liveLoad();
+    if (saved) LIVE.cur = { m: saved.m, a: saved.a };
+    liveRender("loading", saved ? "Загружаю свежее" + liveSavedAt() + "." : "Загружаю сводку с Mac…", "info");
+    return liveCall("/v1/session", { method: "POST", headers: { "Content-Type": "application/json" },
+                                     body: JSON.stringify({ initData: init }) })
+      .then(function (r) {
+        if (r.status === 200 && r.body && typeof r.body.token === "string" && r.body.token) {
+          LIVE.token = r.body.token;
+          LIVE.req = typeof r.body.req === "number" && isFinite(r.body.req) ? r.body.req : null;
+          return liveToday();
+        }
+        liveRefused(r);
+      }, liveOffline).then(null, liveCrash);
   }
 
   function main() {
@@ -1053,6 +1261,8 @@
         document.documentElement.setAttribute("data-scheme", tg.colorScheme);
       }
     }
+    var svc = liveSvc(), init = liveInit();
+    if (svc && init) { liveMain(root, svc, init); return; }   // кнопка меню бота — живой режим
     var d = decodeSnapshot(location.hash);
     if (d.state === "none") {
       renderError(root, "none",
