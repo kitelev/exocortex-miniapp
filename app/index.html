@@ -1321,6 +1321,8 @@
       pressEnd(p, text || "⚠️ «" + p.label + "» не записано.");   // refused и незнакомое состояние
       return;
     }
+    // ответ не службы (шлюз Funnel 502/504 без JSON): запись могла лечь — как сбой сети, повтор тем же ключом (ревью Ф2.1)
+    if (!(b && typeof b.error === "string")) { pressNet(p); return; }
     if (r.status === 429 && Date.now() - p.t0 < PRESS_MAX_MS) { pressLater(p); return; }
     var code = str(b && typeof b.error === "string" ? b.error : "код " + r.status);
     if (r.status === 401) {
