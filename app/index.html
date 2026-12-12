@@ -17,6 +17,9 @@
   Прежняя форма снимка (одно дело ["<uid>","<метка>",<ещё N>]) тоже читается — снимок бота до перезапуска.
   «Ритуал» — начатые рутины [["done|<uid>","<метка>",[шаг,…]]]: страница шагов, отметки шагов — только на этом
   устройстве (localStorage, ключ — uid экземпляра), боту уходит одно «Закончил» в конце.
+  Формат 2 (#exo=2.…, вид «Сегодня») — только сводка дня, только чтение:
+  {"v":"today","t":<сек>,"d":"ГГГГ-ММ-ДД","g":[[группа, метка, сделана],…],"p":[[время, метка, сделана],…],"x"?,"u"?};
+  группа — весь день / утро / день / вечер / ночь; время — ЧЧ:ММ либо "" (без времени); единственная кнопка — «Обновить».
 -->
 <style>
   :root {
@@ -155,6 +158,20 @@
   .step[data-done="1"] .txt { color: var(--hint); text-decoration: line-through; }
   .ev { display: flex; gap: 10px; padding: 6px 2px; font-size: 15px; }
   .ev .when { color: var(--hint); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+  /* вид «Сегодня» (формат 2): цели группами по частям дня, задачи по времени; только чтение */
+  .grp + .grp { margin-top: 12px; }
+  .grp-title { font-size: 14px; font-weight: 600; color: var(--hint); margin: 0 0 6px 2px; }
+  .grp.now .grp-title { color: var(--accent); }
+  .grp.now .item { box-shadow: inset 3px 0 0 var(--accent); }
+  .item {
+    display: flex; align-items: baseline; gap: 10px;
+    background: var(--section); border-radius: 12px; padding: 10px 14px; min-height: 44px;
+  }
+  .item .when { flex: 0 0 3em; color: var(--hint); font-variant-numeric: tabular-nums; }
+  .item .label { flex: 1 1 auto; min-width: 0; }
+  .item .check { flex: 0 0 auto; color: var(--accent); font-weight: 600; }
+  .item.done .label { color: var(--hint); }
+  .foot { margin: 16px 0 8px; }
   #status:empty { display: none; }
   #status {
     position: sticky; bottom: 0; margin: 16px -4px 0; padding: 12px 14px; border-radius: 12px;
@@ -178,6 +195,15 @@
   var FUTURE_SKEW_MIN = 5;     // время снимка впереди часов телефона больше чем на столько — снимок не доверенный
   var PARAM = "exo";           // фрагмент: #exo=1.<base64url JSON>[&tgWebApp…]
   var FORMAT = "1";            // версия кодировки снимка
+  var FORMAT_TODAY = "2";      // версия кодировки сводки «на сегодня» (RFC сводки дня, Ч4–Ч5)
+  var VIEW_TODAY = "today";    // вид снимка формата 2; другой вид — новее страницы («обнови страницу»)
+  var DAY_START_H = 5;         // граница дня, как в «Что сегодня»: до 05:00 — ещё вчерашний день
+  var RE_DAY = /^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
+  var RE_HM = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+  var GROUPS = ["весь день", "утро", "день", "вечер", "ночь"];   // порядок групп целей на экране
+  var GROUP_TITLES = { "весь день": "Весь день", "утро": "Утро", "день": "День", "вечер": "Вечер", "ночь": "Ночь" };
+  var WEEKDAYS = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+  var CAP_TODAY = { g: 40, p: 60 };   // целей и задач, сверх — не рисуются (бот режет раньше; страховка от чужого адреса)
   var REFRESH_KEY = "refresh";  // ключ кнопки «Обновить» — разбирает бот (miniapp_wad)
   var KEY_MAX = 64;            // ключ кнопки = callback_data кнопки чата, предел Telegram (байт)
   var DATA_MAX = 4096;         // предел sendData (байт)
@@ -199,7 +225,8 @@
   var RE_DONE = new RegExp("^done\\|" + UID + "$");
   var RE_MED = new RegExp("^mi\\|" + UID + "\\|[0-9]{8}$");
   var SECTION_NAMES = { w: "дела в работе", f: "постоянные кнопки", h: "подсказки", q: "вопросы",
-                        n: "дела на сегодня", e: "последние события", r: "ритуал" };
+                        n: "дела на сегодня", e: "последние события", r: "ритуал",
+                        g: "цели дня", p: "задачи на сегодня" };   // g, p — вид «Сегодня» (формат 2)
   var TAIL_NAMES = { wd: "описания дел", rs: "шаги рутины" };   // снятые бюджетом хвосты элементов
 
   // ---- окружение -----------------------------------------------------------------------------
@@ -297,18 +324,26 @@
     return decodeURIComponent(escape(bin));
   }
 
-  // → {state: "none" | "bad" | "version" | "ok", obj?, ver?}
+  // → {state: "none" | "bad" | "version" | "ok", obj?, ver?, today?}
   function decodeSnapshot(hash) {
     var v = readParam(hash);
     if (v === null) return { state: "none" };
     var dot = v.indexOf(".");
     if (dot < 0) return { state: "bad" };
     var ver = v.slice(0, dot);
-    if (ver !== FORMAT) return /^[0-9]+$/.test(ver) ? { state: "version", ver: ver } : { state: "bad" };
+    if (ver !== FORMAT && ver !== FORMAT_TODAY) return /^[0-9]+$/.test(ver) ? { state: "version", ver: ver } : { state: "bad" };
     var o;
     try { o = JSON.parse(b64urlToText(v.slice(dot + 1))); } catch (e) { return { state: "bad" }; }
     if (!o || typeof o !== "object" || Array.isArray(o)) return { state: "bad" };
     if (typeof o.t !== "number" || !isFinite(o.t) || o.t <= 0) return { state: "bad" };
+    if (ver === FORMAT_TODAY) {
+      // формат 2 несёт явный вид: незнакомый вид — снимок новее страницы, а не битый
+      if (o.v === undefined) return { state: "bad" };   // вид потерян — обновление страницы не поможет
+      if (o.v !== VIEW_TODAY) return { state: "version", ver: ver };
+      if (typeof o.d !== "string" || !RE_DAY.test(o.d)) return { state: "bad" };
+      if (!realDay(o.d)) return { state: "bad" };
+      return { state: "ok", obj: o, today: true };
+    }
     return { state: "ok", obj: o };
   }
 
@@ -387,6 +422,47 @@
       for (var z = 0; z < o.u.length; z++) {
         if (Object.prototype.hasOwnProperty.call(SECTION_NAMES, o.u[z])) m.u[o.u[z]] = true;
       }
+    }
+    return m;
+  }
+
+  // «2026-02-31» проходит RE_DAY, но такого дня нет (Date.UTC перенесёт его на март)
+  function realDay(d) {
+    var p = RE_DAY.exec(d);
+    return new Date(Date.UTC(Number(p[1]), Number(p[2]) - 1, Number(p[3]))).getUTCDate() === Number(p[3]);
+  }
+
+  // Снимок формата 2 (вид «Сегодня») → модель сводки; элементы не по форме отбрасываются поэлементно.
+  // Цель: [группа, метка, сделана] — сделана 1 (Done) / 0 (статус есть, не Done) / null (статуса нет).
+  // Задача: [время "ЧЧ:ММ" | "", метка, сделана 1 / 0].
+  function todayModel(o) {
+    var m = { today: true, t: o.t, d: o.d, g: [], p: [], x: {}, u: {} };
+    // g и p бот пишет всегда (RFC Ч4): раздела нет — данные не дошли, а не пустой день
+    if (!Array.isArray(o.g)) m.u.g = true;
+    if (!Array.isArray(o.p)) m.u.p = true;
+    if (Array.isArray(o.g)) {
+      for (var i = 0; i < o.g.length && m.g.length < CAP_TODAY.g; i++) {
+        var it = o.g[i];
+        if (!Array.isArray(it) || GROUPS.indexOf(it[0]) < 0) continue;
+        var label = str(it[1]);
+        if (label) m.g.push({ grp: it[0], label: label, done: it[2] === 1 ? 1 : it[2] === 0 ? 0 : null, i: i });
+      }
+    }
+    if (Array.isArray(o.p)) {
+      for (var j = 0; j < o.p.length && m.p.length < CAP_TODAY.p; j++) {
+        var pt = o.p[j];
+        if (!Array.isArray(pt) || typeof pt[0] !== "string" || (pt[0] !== "" && !RE_HM.test(pt[0]))) continue;
+        var pl = str(pt[1]);
+        if (pl) m.p.push({ time: pt[0], label: pl, done: pt[2] === 1, i: j });
+      }
+    }
+    if (o.x && typeof o.x === "object" && !Array.isArray(o.x)) {
+      for (var k in o.x) {
+        if ((k === "g" || k === "p") && typeof o.x[k] === "number" && o.x[k] > 0) m.x[k] = Math.floor(o.x[k]);
+      }
+    }
+    if (Array.isArray(o.u)) {
+      for (var z = 0; z < o.u.length; z++) if (o.u[z] === "g" || o.u[z] === "p") m.u[o.u[z]] = true;
     }
     return m;
   }
@@ -595,6 +671,7 @@
     VIEW = view;
     buttons = [];
     var c = CUR, it = null;
+    if (c.m.today) { VIEW = null; renderToday(c.root, c.m, c.now); backButton(false); return; }   // переходов нет
     if (view) {
       var list = view.k === "r" ? c.m.r : c.m.w;
       for (var i = 0; i < list.length; i++) if (list[i].key === view.key) it = list[i];
@@ -875,6 +952,96 @@
     }
   }
 
+  // ---- вид «Сегодня» (формат 2): сводка дня, единственная кнопка — «Обновить» --------------------
+  function dayTitle(d) {
+    var p = RE_DAY.exec(d);
+    var wd = new Date(Date.UTC(Number(p[1]), Number(p[2]) - 1, Number(p[3]))).getUTCDay();
+    return WEEKDAYS[wd] + " " + p[3] + "." + p[2];
+  }
+
+  // «сегодня» по часам телефона и границе 05:00 (как запрос чата «Что сегодня»)
+  function todayYmd(now) {
+    var x = new Date(now - DAY_START_H * 3600 * 1000);
+    return x.getFullYear() + "-" + pad2(x.getMonth() + 1) + "-" + pad2(x.getDate());
+  }
+
+  // текущая часть дня по часам телефона — границы рамок частей дня в графе: утро 06–12, день 12–18, вечер 18–24,
+  // ночь 00–06 СЛЕДУЮЩИХ суток (в сводке дня — ночь после него). 00–05 — ещё этот день, ночь; 05–06 — уже новый день,
+  // его ночь впереди, утро не началось ⇒ ничего не выделяется
+  function partOfDay(now) {
+    var h = new Date(now).getHours();
+    return h < DAY_START_H ? "ночь" : h < 6 ? null : h < 12 ? "утро" : h < 18 ? "день" : "вечер";
+  }
+
+  function todayItem(time, label, done) {
+    var r = el("div", done === 1 || done === true ? "item done" : "item");
+    r.setAttribute("data-done", done === 1 || done === true ? "1" : done === null ? "-" : "0");
+    if (time !== null) r.appendChild(el("span", "when", time || "—"));
+    r.appendChild(el("span", "label", label));
+    if (done === 1 || done === true) r.appendChild(el("span", "check", "✓"));
+    return r;
+  }
+
+  function renderToday(root, m, now) {
+    var ageMin = (now - m.t * 1000) / 60000;
+    var isToday = m.d === todayYmd(now);
+    // устаревшая сводка рисуется целиком — с плашкой, а не урезанной (решение фаундера, RFC Ч5)
+    var stale = ageMin > STALE_MIN || ageMin < -FUTURE_SKEW_MIN || !isToday;
+    root.setAttribute("data-screen", stale ? "stale" : "ok");
+    root.setAttribute("data-view", "today");
+    root.textContent = "";
+    root.appendChild(el("h1", "", dayTitle(m.d)));
+    noSendBanner(root);
+    if (stale) {
+      root.appendChild(el("div", "banner warn", "Сводка за " + dayTitle(m.d) + " от " + hm(m.t * 1000) + " — нажми «Обновить»."));
+    }
+
+    var gb = section(root, "Цели", "g");
+    if (m.u.g) {
+      gb.appendChild(el("div", "empty", "Цели не собраны — бот не смог прочитать граф."));
+    } else if (!m.g.length) {
+      gb.appendChild(el("div", "empty", m.x.g ? "Цели не поместились в снимок: " + m.x.g + "." : "Целей на сегодня нет."));
+    } else {
+      var cur = isToday ? partOfDay(now) : null;
+      for (var gi = 0; gi < GROUPS.length; gi++) {
+        var g = GROUPS[gi], items = [];
+        for (var ii = 0; ii < m.g.length; ii++) if (m.g[ii].grp === g) items.push(m.g[ii]);
+        if (!items.length) continue;
+        // сделанные — внизу своей группы, порядок снимка сохраняется
+        items.sort(function (a, b) { return ((a.done === 1) - (b.done === 1)) || (a.i - b.i); });
+        var grp = el("div", g === cur ? "grp now" : "grp");
+        grp.setAttribute("data-group", g);
+        if (g === cur) grp.setAttribute("data-now", "1");
+        grp.appendChild(el("div", "grp-title", GROUP_TITLES[g] + (g === cur ? " · сейчас" : "")));
+        var gl = el("div", "list");
+        for (var gj = 0; gj < items.length; gj++) gl.appendChild(todayItem(null, items[gj].label, items[gj].done));
+        grp.appendChild(gl);
+        gb.appendChild(grp);
+      }
+      cutNote(gb, m, "g");
+    }
+
+    var pb = section(root, "Задачи", "p");
+    if (m.u.p) {
+      pb.appendChild(el("div", "empty", "Задачи не собраны — бот не смог прочитать граф."));
+    } else if (!m.p.length) {
+      pb.appendChild(el("div", "empty", m.x.p ? "Задачи не поместились в снимок: " + m.x.p + "." : "Задач на сегодня нет."));
+    } else {
+      // по времени, «без времени» — в конце; сделанные — внизу раздела
+      var ps = m.p.slice().sort(function (a, b) {
+        return (a.done - b.done) || ((a.time === "") - (b.time === "")) || (a.time < b.time ? -1 : a.time > b.time ? 1 : 0)
+          || (a.i - b.i);
+      });
+      var pl = el("div", "list");
+      for (var pi = 0; pi < ps.length; pi++) pl.appendChild(todayItem(ps[pi].time, ps[pi].label, ps[pi].done));
+      pb.appendChild(pl);
+      cutNote(pb, m, "p");
+    }
+
+    root.appendChild(el("div", "meta foot", "снимок от " + hm(m.t * 1000)));
+    refreshButton(root);
+  }
+
   function main() {
     var root = document.getElementById("root");
     buttons = [];
@@ -897,7 +1064,7 @@
       renderError(root, "bad", "Снимок не читается — обнови: напиши боту любое сообщение и открой кнопку «Exocortex» снова.");
       refreshButton(root);
     } else {
-      CUR = { root: root, m: model(d.obj), now: Date.now() };
+      CUR = { root: root, m: d.today ? todayModel(d.obj) : model(d.obj), now: Date.now() };
       if (tg && tg.BackButton && typeof tg.BackButton.onClick === "function") {
         try { tg.BackButton.onClick(function () { if (VIEW) go(null); }); } catch (e) { /* старый клиент */ }
       }
