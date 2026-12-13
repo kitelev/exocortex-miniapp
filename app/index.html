@@ -181,6 +181,10 @@
   .item .check { flex: 0 0 auto; color: var(--accent); font-weight: 600; }
   .item.done .label { color: var(--hint); }
   .foot { margin: 16px 0 8px; }
+  .item.open { cursor: pointer; }
+  .item.open .label::after { content: " ›"; color: var(--hint); }
+  .actions .start.confirm { background: var(--danger); }
+  .actions .start.chat { background: var(--section); color: var(--link); }
   #status:empty { display: none; }
   #status {
     position: sticky; bottom: 0; margin: 16px -4px 0; padding: 12px 14px; border-radius: 12px;
@@ -1000,10 +1004,15 @@
     return h < DAY_START_H ? "ночь" : h < 6 ? null : h < 12 ? "утро" : h < 18 ? "день" : "вечер";
   }
 
-  function todayItem(time, label, done, uid) {
-    var r = el("div", done === 1 || done === true ? "item done" : "item");
+  // open — живой режим (Ф2.3): касание строки открывает экран задачи / цели; без uid строка не открывается
+  function todayItem(time, label, done, uid, open) {
+    var r = el("div", (done === 1 || done === true ? "item done" : "item") + (uid && open ? " open" : ""));
     r.setAttribute("data-done", done === 1 || done === true ? "1" : done === null ? "-" : "0");
-    if (uid) r.setAttribute("data-uid", uid);   // живой режим: строка знает свой ассет (экран задачи — Ф2)
+    if (uid) r.setAttribute("data-uid", uid);   // живой режим: строка знает свой ассет
+    if (uid && open) {
+      r.setAttribute("data-open", uid);
+      r.addEventListener("click", open);
+    }
     if (time !== null) r.appendChild(el("span", "when", time || "—"));
     r.appendChild(el("span", "label", label));
     if (done === 1 || done === true) r.appendChild(el("span", "check", "✓"));
@@ -1048,7 +1057,9 @@
         if (g === cur) grp.setAttribute("data-now", "1");
         grp.appendChild(el("div", "grp-title", GROUP_TITLES[g] + (g === cur ? " · сейчас" : "")));
         var gl = el("div", "list");
-        for (var gj = 0; gj < items.length; gj++) gl.appendChild(todayItem(null, items[gj].label, items[gj].done, items[gj].uid));
+        for (var gj = 0; gj < items.length; gj++) {
+          gl.appendChild(todayItem(null, items[gj].label, items[gj].done, items[gj].uid, live ? screenOpener("g", items[gj]) : null));
+        }
         grp.appendChild(gl);
         gb.appendChild(grp);
       }
@@ -1067,7 +1078,9 @@
           || (a.i - b.i);
       });
       var pl = el("div", "list");
-      for (var pi = 0; pi < ps.length; pi++) pl.appendChild(todayItem(ps[pi].time, ps[pi].label, ps[pi].done, ps[pi].uid));
+      for (var pi = 0; pi < ps.length; pi++) {
+        pl.appendChild(todayItem(ps[pi].time, ps[pi].label, ps[pi].done, ps[pi].uid, live ? screenOpener("p", ps[pi]) : null));
+      }
       pb.appendChild(pl);
       cutNote(pb, m, "p");
     }
@@ -1180,6 +1193,8 @@
 
   function liveRender(state, banner, cls) {
     var L = LIVE;
+    L.last = [state, banner, cls];
+    if (L.scr) return;           // открыт экран задачи (Ф2.3): сводка нарисуется при «Назад»
     if (L.cur) {
       renderToday(L.root, L.cur.m, Date.now(), { state: state, banner: banner, cls: cls, pull: L.cur.m.pull });
       return;
@@ -1259,10 +1274,11 @@
     return k;
   }
 
-  function pressEnd(p, text) {
+  function pressEnd(p, text, b) {
     p.done = true;
     if (p.btn) p.btn.disabled = false;
     setStatus(text);
+    if (p.onEnd) { try { p.onEnd(b && typeof b === "object" ? b : null); } catch (e) { /* экран ушёл — не мешает итогу */ } }
   }
 
   function pressGet(p) {
@@ -1311,14 +1327,14 @@
         pressLater(p);
         return;
       }
-      if (b.st === "done") { pressEnd(p, text || "✅ «" + p.label + "» записано"); return; }
-      if (b.st === "dup") { pressEnd(p, text || "✓ «" + p.label + "» уже было — второй раз не записано"); return; }
+      if (b.st === "done") { pressEnd(p, text || "✅ «" + p.label + "» записано", b); return; }
+      if (b.st === "dup") { pressEnd(p, text || "✓ «" + p.label + "» уже было — второй раз не записано", b); return; }
       if (b.st === "expired") {
-        pressEnd(p, "⚠️ «" + p.label + "» не записано — бот не взял нажатие вовремя; он напишет в чат, когда запустится.");
+        pressEnd(p, "⚠️ «" + p.label + "» не записано — бот не взял нажатие вовремя; он напишет в чат, когда запустится.", b);
         return;
       }
-      if (b.st === "lost") { pressEnd(p, text || "⚠️ Не знаю, записалось ли «" + p.label + "» — смотри квитанцию в чате."); return; }
-      pressEnd(p, text || "⚠️ «" + p.label + "» не записано.");   // refused и незнакомое состояние
+      if (b.st === "lost") { pressEnd(p, text || "⚠️ Не знаю, записалось ли «" + p.label + "» — смотри квитанцию в чате.", b); return; }
+      pressEnd(p, text || "⚠️ «" + p.label + "» не записано.", b);   // refused и незнакомое состояние
       return;
     }
     // ответ не службы (шлюз Funnel 502/504 без JSON): запись могла лечь — как сбой сети, повтор тем же ключом (ревью Ф2.1)
@@ -1336,7 +1352,8 @@
   }
 
   // → ключ идемпотентности | "" (не отправлено). Кнопка (необязательна) заблокирована до итога.
-  function livePress(key, label, btn) {
+  // opt (Ф2.3, необязателен): {y: второе касание «Точно?», onEnd(итог бота | null)}
+  function livePress(key, label, btn, opt) {
     label = str(label) || "нажатие";
     if (!LIVE || !LIVE.token) { setStatus("⚠️ Нет связи со службой — «" + label + "» не отправлено."); return ""; }
     var k = pressKey();
@@ -1344,16 +1361,209 @@
       setStatus("⚠️ Устройство не дало ключ нажатия — «" + label + "» не отправлено. Нажми кнопку «Exocortex» под полем ввода.");
       return "";
     }
-    var p = { k: k, label: label, btn: btn || null, t0: Date.now(), sent: false, done: false };
-    p.body = JSON.stringify({ k: k, a: key, t: p.t0 });
+    opt = opt || {};
+    var p = { k: k, label: label, btn: btn || null, t0: Date.now(), sent: false, done: false,
+              onEnd: typeof opt.onEnd === "function" ? opt.onEnd : null };
+    var body = { k: k, a: key, t: p.t0 };
+    if (opt.y === true) body.y = true;
+    p.body = JSON.stringify(body);
     if (p.btn) p.btn.disabled = true;
     setStatus("⏳ «" + label + "» — отправляю…");
     pressStep(p);
     return k;
   }
 
+  // ---- экран задачи и цели (Ф2.3): касание строки сводки → экран; кнопки — размещения команд, их считает бот ----
+  // POST /v1/screen {u} → 200 {st:"ready", screen} | 202 {st:"queued", now}; GET /v1/screen?u= → {screen, pending}.
+  // Экран бота: {"v":"screen","f":1,"u":uid,"t":<сек расчёта>,"label","st":<статус>,"bt":[{p:<uid8 размещения>,
+  // l:<подпись>,c:<«Точно?» 0|1>,in:<нужен ввод 0|1>}],"err":<причина|null>}. Кнопка — нажатие `pl|<p>|<uid>` (ключ на
+  // касание, итог по ключу — как у прочих нажатий); «Точно?» — второе касание той же кнопки (поле y). После итога
+  // кнопки заблокированы, пока не придёт экран, посчитанный не раньше итога (бот пересчитывает его после нажатия).
+  // Кнопка с вводом (in) — Ф2.4: касание просит бота открыть карточку задачи в чате, записи нет.
+  var SCREEN_POLL_MS = 2000;
+  var SCREEN_MAX_MS = 90 * 1000;   // дольше не ждём: card у бота — до 19 с на p90, тик бота 1 с
+  var SCREEN_BT_MAX = 12;
+  var RE_P8 = /^[0-9a-f]{8}$/;
+
+  function screenModel(o, u) {
+    if (!o || typeof o !== "object" || Array.isArray(o) || o.v !== "screen" || o.f !== 1 || o.u !== u) return null;
+    if (typeof o.t !== "number" || !isFinite(o.t) || o.t <= 0) return null;
+    var bt = [];
+    if (Array.isArray(o.bt)) {
+      for (var i = 0; i < o.bt.length && bt.length < SCREEN_BT_MAX; i++) {
+        var b = o.bt[i];
+        if (!b || typeof b.p !== "string" || !RE_P8.test(b.p) || typeof b.l !== "string") continue;
+        var l = txt(b.l, 40);
+        if (!l) continue;
+        bt.push({ p: b.p, l: l, c: b.c === 1, inp: b["in"] === 1 });
+      }
+    }
+    return { t: o.t, bt: bt, st: typeof o.st === "string" ? txt(o.st, 60) : "",
+             err: typeof o.err === "string" && o.err ? txt(o.err, 200) : "" };
+  }
+
+  var ST_NAMES = { "ems__EffortStatusBacklog": "в бэклоге", "ems__EffortStatusDoing": "в работе",
+                   "ems__EffortStatusDone": "сделано", "ems__EffortStatusTrashed": "в корзине" };
+
+  function screenOpener(kind, it) {
+    return function () { screenOpen(kind, it); };
+  }
+
+  function screenOpen(kind, it) {
+    if (!LIVE || !LIVE.token || !it || !it.uid) return;
+    var S = { u: it.uid, kind: kind, it: it, s: null, wait: null, t0: Date.now(), busy: false, confirm: null,
+              stale: false, note: kind === "p" ? "Загружаю кнопки…" : "" };
+    LIVE.scr = S;
+    backButton(true);
+    screenRender();
+    if (kind !== "p") return;      // цель — экран без кнопок (набор для целей — позже, RFC)
+    liveCall("/v1/screen", { method: "POST", headers: { "Content-Type": "application/json",
+                                                        "Authorization": "Bearer " + LIVE.token },
+                             body: JSON.stringify({ u: S.u }) })
+      .then(function (r) {
+        if (LIVE.scr !== S) return;
+        var b = r && r.body;
+        if (r.status === 200 && b && b.st === "ready") {
+          var s = screenModel(b.screen, S.u);
+          if (s) { S.s = s; S.note = ""; screenRender(); return; }
+        }
+        if (r.status === 202 && b && typeof b.now === "number") { S.wait = b.now; screenLater(S, "Загружаю кнопки…"); return; }
+        screenFail(S, r);
+      }, function () { if (LIVE.scr === S) { S.note = "Mac недоступен — кнопки не загрузились."; screenRender(); } })
+      .then(null, liveCrash);
+  }
+
+  function screenFail(S, r) {
+    var b = r && r.body, code = str(b && typeof b.error === "string" ? b.error : "код " + (r && r.status));
+    S.note = r && r.status === 404 && code === "not-in-answer" ? "Этой задачи нет в свежей сводке — вернись к сводке."
+      : r && r.status === 401 ? "Сессия закончилась — закрой приложение и открой кнопкой меню заново."
+      : r && r.status === 503 ? "Бот занят — открой задачу ещё раз через минуту."
+      : r && r.status === 200 ? "Экран не читается — вернись к сводке и открой задачу заново."
+      : "Кнопки не загрузились (" + code + ").";
+    S.stale = false;
+    screenRender();
+  }
+
+  function screenLater(S, note) {
+    if (Date.now() - S.t0 >= SCREEN_MAX_MS) {
+      S.note = "Кнопки не обновились — вернись к сводке и открой задачу заново.";
+      S.stale = false;
+      screenRender();
+      return;
+    }
+    S.note = note;
+    screenRender();
+    setTimeout(function () { if (LIVE.scr === S) screenFetch(S); }, SCREEN_POLL_MS);
+  }
+
+  function screenFetch(S) {
+    liveCall("/v1/screen?u=" + S.u, { method: "GET", headers: { "Authorization": "Bearer " + LIVE.token } })
+      .then(function (r) {
+        if (LIVE.scr !== S) return;
+        if (r.status === 200 && r.body) {
+          var s = screenModel(r.body.screen, S.u);
+          if (s && (S.wait === null || s.t >= S.wait)) { S.s = s; S.stale = false; S.note = ""; screenRender(); return; }
+          screenLater(S, S.note || "Загружаю кнопки…");
+          return;
+        }
+        // просьбу бот уже взял, экран ещё не записан — между ними файла нет (404 no-screen): ждём дальше
+        if (r.status === 404 || r.status === 429 || !(r.body && typeof r.body.error === "string")) {
+          screenLater(S, S.note || "Загружаю кнопки…");
+          return;
+        }
+        screenFail(S, r);
+      }, function () { if (LIVE.scr === S) screenLater(S, "Связь с Mac прервалась — пробую ещё…"); })
+      .then(null, liveCrash);
+  }
+
+  function screenTap(bt) {
+    var S = LIVE && LIVE.scr;
+    if (!S || S.busy || S.stale) return;
+    if (bt.c && !bt.inp && S.confirm !== bt.p) { S.confirm = bt.p; screenRender(); return; }   // первое касание
+    var y = S.confirm === bt.p;
+    S.confirm = null;
+    S.busy = true;
+    screenRender();
+    var k = livePress("pl|" + bt.p + "|" + S.u, bt.l, null, { y: y, onEnd: function (b) { screenPressed(S, b); } });
+    if (!k) { S.busy = false; screenRender(); }
+  }
+
+  function screenPressed(S, b) {
+    if (LIVE.scr !== S) return;
+    S.busy = false;
+    if (b && typeof b.t === "number" && isFinite(b.t)) {   // бот пересчитывает экран после нажатия — ждём его
+      S.wait = b.t;
+      S.stale = true;
+      S.t0 = Date.now();
+      screenLater(S, "Обновляю кнопки…");
+      return;
+    }
+    screenRender();
+  }
+
+  function screenBack() {
+    if (!LIVE || !LIVE.scr) return;
+    LIVE.scr = null;
+    backButton(false);
+    var l = LIVE.last || ["fresh", "", ""];
+    liveRender(l[0], l[1], l[2]);
+  }
+
+  function screenRender() {
+    var S = LIVE.scr, root = LIVE.root, it = S.it;
+    root.textContent = "";
+    root.setAttribute("data-view", "task");
+    root.setAttribute("data-screen", S.kind === "g" ? "goal" : "task");
+    var back = el("button", "back", "‹ Сегодня");
+    back.type = "button";
+    back.setAttribute("data-nav", "back");
+    back.addEventListener("click", screenBack);
+    root.appendChild(back);
+    root.appendChild(el("div", "page-title", it.label));
+    var meta = [];
+    if (S.kind === "p") meta.push(it.time ? "в " + it.time : "без времени");
+    else meta.push("цель · " + (GROUP_TITLES[it.grp] || it.grp || ""));
+    if (it.done === 1 || it.done === true) meta.push("сделано ✓");
+    if (S.s && S.s.st) meta.push(ST_NAMES[S.s.st] || S.s.st);
+    root.appendChild(el("div", "meta", meta.join(" · ")));
+    if (S.kind !== "p") {
+      root.appendChild(el("div", "empty", "Кнопок для целей пока нет."));
+      return;
+    }
+    var box = el("div", "actions");
+    if (S.s && S.s.err) root.appendChild(el("div", "banner warn", S.s.err));
+    else if (S.s && !S.s.bt.length) box.appendChild(el("div", "empty", "Для этой задачи кнопок сейчас нет."));
+    var bts = S.s && !S.s.err ? S.s.bt : [];
+    for (var i = 0; i < bts.length; i++) {
+      (function (bt) {
+        var conf = S.confirm === bt.p;
+        var b = el("button", "start" + (conf ? " confirm" : bt.inp ? " chat" : ""),
+                   conf ? "Точно? " + bt.l : bt.inp ? bt.l + " ✎ в чат" : bt.l);
+        b.type = "button";
+        b.setAttribute("data-key", "pl|" + bt.p + "|" + S.u);
+        b.setAttribute("data-kind", "pl");
+        if (conf) b.setAttribute("data-confirm", "1");
+        b.disabled = S.busy || S.stale;
+        b.addEventListener("click", function () { screenTap(bt); });
+        box.appendChild(b);
+      })(bts[i]);
+    }
+    if (S.confirm) {
+      var no = el("button", "start chat", "Отмена");
+      no.type = "button";
+      no.setAttribute("data-nav", "no");
+      no.addEventListener("click", function () { if (LIVE.scr === S) { S.confirm = null; screenRender(); } });
+      box.appendChild(no);
+    }
+    root.appendChild(box);
+    if (S.note) root.appendChild(el("div", "note", S.note));
+  }
+
   function liveMain(root, svc, init) {
-    LIVE = { svc: svc, root: root, token: null, req: null, opened: Date.now(), cur: null };
+    LIVE = { svc: svc, root: root, token: null, req: null, opened: Date.now(), cur: null, scr: null, last: null };
+    if (tg && tg.BackButton && typeof tg.BackButton.onClick === "function") {
+      try { tg.BackButton.onClick(function () { screenBack(); }); } catch (e) { /* старый клиент */ }
+    }
     window.ExoLive = { press: livePress };   // точка входа для экранов живого режима (Ф2.3 — экран задачи)
     var saved = liveLoad();
     if (saved) LIVE.cur = { m: saved.m, a: saved.a };
