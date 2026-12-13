@@ -24,6 +24,11 @@
   «Сегодня» приходит со службы на Mac при каждом открытии (вход по initData → токен сессии → GET /v1/today), у строк
   есть uid ассета; последний ответ хранится на устройстве (localStorage) и показывается с временем, пока свежий не
   пришёл или если служба недоступна. Адрес службы в странице не записан — он приходит параметром кнопки меню.
+  Нажатие в живом режиме (Ф2.1 RFC 8de6e96e) — без закрытия приложения: ключ идемпотентности на касание (22 случайных
+  знака base64url), POST /v1/press {k, a, t} → «в очереди» (202) → опрос GET /v1/press?k= до итога бота: записано /
+  повтор / отказ / не записано (бот не взял за срок) / прервано. «Записано» — только по итогу бота; квитанция с
+  «Отменить» приходит в чат. Сеть отказала при отправке — повтор ТЕМ ЖЕ ключом (второй записи не будет). Кнопка
+  заблокирована, пока нажатие не получило итог. Точка входа для экранов — ExoLive.press(ключ, подпись, кнопка).
 -->
 <style>
   :root {
@@ -229,6 +234,16 @@
   var LIVE_POLL_MS = 15 * 1000;             // опрос свежего ответа после открытия
   var LIVE_POLL_MAX_MS = 510 * 1000;       // дольше не ждём: тик бота до 50 с + окно сборки 5 мин + сборка до 2 мин
   var LIVE_TIMEOUT_MS = 10 * 1000;          // один запрос к службе
+  var PRESS_POLL_MS = 1500;                 // опрос итога нажатия
+  var PRESS_MAX_MS = 10 * 60 * 1000;        // итога дольше не ждём — «смотри квитанцию в чате»
+  var PRESS_RETRY_MS = 30 * 1000;           // отправка не дошла (сеть) — повтор тем же ключом не дольше
+  var PRESS_KEY_LEN = 22;                   // ключ идемпотентности: 22 знака base64url (служба: 16–64)
+  // алфавит base64url кодом, а не строкой: страница публичная, P14 харнесса ловит в ней длинные числа
+  var B64URL = (function () {
+    var a = "";
+    for (var i = 0; i < 64; i++) a += String.fromCharCode(i < 26 ? 65 + i : i < 52 ? 71 + i : i < 62 ? i - 4 : i === 62 ? 45 : 95);
+    return a;
+  })();
   var RE_SVC = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?(\/[A-Za-z0-9._~-]+)*\/?$/;
 
   var UID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -1233,8 +1248,113 @@
       .then(liveGot, liveLost).then(null, liveCrash);
   }
 
+  // ---- нажатия живого режима (Ф2.1): ключ на касание, итог по ключу от бота ----
+  // ключ идемпотентности касания: случайные байты устройства → base64url; генератора нет — нажатие не уходит
+  function pressKey() {
+    var c = window.crypto;
+    if (!c || typeof c.getRandomValues !== "function") return "";
+    var b = new Uint8Array(PRESS_KEY_LEN), k = "";
+    c.getRandomValues(b);
+    for (var i = 0; i < b.length; i++) k += B64URL.charAt(b[i] & 63);
+    return k;
+  }
+
+  function pressEnd(p, text) {
+    p.done = true;
+    if (p.btn) p.btn.disabled = false;
+    setStatus(text);
+  }
+
+  function pressGet(p) {
+    return liveCall("/v1/press?k=" + p.k, { method: "GET", headers: { "Authorization": "Bearer " + LIVE.token } });
+  }
+
+  function pressPost(p) {
+    return liveCall("/v1/press", { method: "POST", headers: { "Content-Type": "application/json",
+                                                              "Authorization": "Bearer " + LIVE.token }, body: p.body });
+  }
+
+  function pressStep(p) {
+    (p.sent ? pressGet(p) : pressPost(p)).then(function (r) { pressGot(p, r); }, function () { pressNet(p); })
+      .then(null, function () { pressEnd(p, "⚠️ Страница сбилась на нажатии «" + p.label + "» — смотри квитанцию в чате."); });
+  }
+
+  function pressLater(p) { setTimeout(function () { if (!p.done) pressStep(p); }, PRESS_POLL_MS); }
+
+  // сеть отказала: до ответа службы повтор отправки ТЕМ ЖЕ ключом (дошедшее служба узнает), после — опрос итога
+  function pressNet(p) {
+    var age = Date.now() - p.t0;
+    if (!p.sent && age >= PRESS_RETRY_MS) {
+      pressEnd(p, "⚠️ Mac недоступен — не знаю, записалось ли «" + p.label + "»: нет квитанции в чате — нажми кнопку " +
+                  "«Exocortex» под полем ввода.");
+      return;
+    }
+    if (p.sent && age >= PRESS_MAX_MS) {
+      pressEnd(p, "⚠️ Связь с Mac прервалась — не знаю, записалось ли «" + p.label + "»: смотри квитанцию в чате.");
+      return;
+    }
+    setStatus("⏳ «" + p.label + "» — связь с Mac прервалась, пробую ещё…");
+    pressLater(p);
+  }
+
+  function pressGot(p, r) {
+    var b = r && r.body;
+    if ((r.status === 200 || r.status === 202) && b && typeof b.st === "string") {
+      p.sent = true;
+      var text = typeof b.text === "string" ? txt(b.text, 300) : "";
+      if (b.st === "queued" || b.st === "taken") {
+        if (Date.now() - p.t0 >= PRESS_MAX_MS) {
+          pressEnd(p, "⚠️ Бот долго не отвечает на «" + p.label + "» — смотри квитанцию в чате.");
+          return;
+        }
+        setStatus(b.st === "queued" ? "⏳ «" + p.label + "» — в очереди у бота…" : "⏳ «" + p.label + "» — бот записывает…");
+        pressLater(p);
+        return;
+      }
+      if (b.st === "done") { pressEnd(p, text || "✅ «" + p.label + "» записано"); return; }
+      if (b.st === "dup") { pressEnd(p, text || "✓ «" + p.label + "» уже было — второй раз не записано"); return; }
+      if (b.st === "expired") {
+        pressEnd(p, "⚠️ «" + p.label + "» не записано — бот не взял нажатие вовремя; он напишет в чат, когда запустится.");
+        return;
+      }
+      if (b.st === "lost") { pressEnd(p, text || "⚠️ Не знаю, записалось ли «" + p.label + "» — смотри квитанцию в чате."); return; }
+      pressEnd(p, text || "⚠️ «" + p.label + "» не записано.");   // refused и незнакомое состояние
+      return;
+    }
+    // ответ не службы (шлюз Funnel 502/504 без JSON): запись могла лечь — как сбой сети, повтор тем же ключом (ревью Ф2.1)
+    if (!(b && typeof b.error === "string")) { pressNet(p); return; }
+    if (r.status === 429 && Date.now() - p.t0 < PRESS_MAX_MS) { pressLater(p); return; }
+    var code = str(b && typeof b.error === "string" ? b.error : "код " + r.status);
+    if (r.status === 401) {
+      pressEnd(p, "⚠️ Сессия закончилась — " + (p.sent ? "не знаю, записалось ли «" + p.label + "»: смотри чат" :
+                                                     "«" + p.label + "» не отправлено") +
+                  ". Закрой приложение и открой кнопкой меню заново.");
+      return;
+    }
+    pressEnd(p, p.sent ? "⚠️ Не знаю, записалось ли «" + p.label + "» (" + code + ") — смотри квитанцию в чате."
+                       : "⚠️ «" + p.label + "» не записано (" + code + ").");
+  }
+
+  // → ключ идемпотентности | "" (не отправлено). Кнопка (необязательна) заблокирована до итога.
+  function livePress(key, label, btn) {
+    label = str(label) || "нажатие";
+    if (!LIVE || !LIVE.token) { setStatus("⚠️ Нет связи со службой — «" + label + "» не отправлено."); return ""; }
+    var k = pressKey();
+    if (!k) {
+      setStatus("⚠️ Устройство не дало ключ нажатия — «" + label + "» не отправлено. Нажми кнопку «Exocortex» под полем ввода.");
+      return "";
+    }
+    var p = { k: k, label: label, btn: btn || null, t0: Date.now(), sent: false, done: false };
+    p.body = JSON.stringify({ k: k, a: key, t: p.t0 });
+    if (p.btn) p.btn.disabled = true;
+    setStatus("⏳ «" + label + "» — отправляю…");
+    pressStep(p);
+    return k;
+  }
+
   function liveMain(root, svc, init) {
     LIVE = { svc: svc, root: root, token: null, req: null, opened: Date.now(), cur: null };
+    window.ExoLive = { press: livePress };   // точка входа для экранов живого режима (Ф2.3 — экран задачи)
     var saved = liveLoad();
     if (saved) LIVE.cur = { m: saved.m, a: saved.a };
     liveRender("loading", saved ? "Загружаю свежее" + liveSavedAt() + "." : "Загружаю сводку с Mac…", "info");
