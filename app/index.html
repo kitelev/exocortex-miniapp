@@ -31,6 +31,9 @@
   повтор / отказ / не записано (бот не взял за срок) / прервано. «Записано» — только по итогу бота; квитанция с
   «Отменить» приходит в чат. Сеть отказала при отправке — повтор ТЕМ ЖЕ ключом (второй записи не будет). Кнопка
   заблокирована, пока нажатие не получило итог. Точка входа для экранов — ExoLive.press(ключ, подпись, кнопка).
+  Вкладка «Графики» (Ф3): ответ службы несёт поле c — ряды за 30 дней, состав и подписи задаёт граф (оглавление рядов);
+  есть поле — над сводкой вкладки «Сегодня» · «Графики», нет (бот до Ф3) — экран прежний. Графики — SVG без подписей
+  в атрибутах: числа геометрии и класс; подписи — текстом.
 -->
 <style>
   :root {
@@ -171,6 +174,24 @@
   .ev .when { color: var(--hint); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
   /* вид «Сегодня» (формат 2): цели группами по частям дня, задачи по времени; только чтение */
   .grp + .grp { margin-top: 12px; }
+  /* вкладки живого режима (Ф3): «Сегодня» · «Графики» */
+  .tabs { display: flex; gap: 6px; margin: 0 0 12px; }
+  .tabs .tab {
+    flex: 1 1 0; min-height: 44px; border: 0; border-radius: 12px; font-size: 15px; font-weight: 600;
+    background: var(--section); color: var(--link);
+  }
+  .tabs .tab[data-cur="1"] { background: var(--button); color: var(--button-text); }
+  .chart + .chart { margin-top: 10px; }
+  .ch-title { font-size: 16px; font-weight: 600; }
+  .ch-sum { color: var(--hint); font-size: 14px; margin: 2px 0 8px; font-variant-numeric: tabular-nums; }
+  .ch-svg { display: block; width: 100%; height: 120px; }
+  .ch-bar { fill: var(--button); }
+  .ch-bar.last { fill: var(--accent); }
+  .ch-band { fill: var(--accent); fill-opacity: .14; }
+  .ch-line { fill: none; stroke: var(--link); stroke-width: 2; }
+  .ch-pt { fill: var(--link); }
+  .ch-pt.out { fill: var(--danger); }
+  .ch-axis { display: flex; justify-content: space-between; color: var(--hint); font-size: 12px; margin-top: 4px; }
   .grp-title { font-size: 14px; font-weight: 600; color: var(--hint); margin: 0 0 6px 2px; }
   .grp.now .grp-title { color: var(--accent); }
   .grp.now .item { box-shadow: inset 3px 0 0 var(--accent); }
@@ -1041,6 +1062,7 @@
     root.setAttribute("data-view", "today");
     if (live) root.setAttribute("data-live", live.state);
     root.textContent = "";
+    if (live && m.c) tabBar(root, "today", m);
     root.appendChild(el("h1", "", dayTitle(m.d)));
     if (live) {
       if (live.banner) root.appendChild(el("div", "banner " + (live.cls || "info"), live.banner));
@@ -1098,12 +1120,202 @@
     }
 
     if (live) {
-      root.appendChild(el("div", "meta foot", "собрано в " + hm(m.t * 1000) +
-        (typeof live.pull === "number" && live.pull > 0 ? " · синхронизация " + hm(live.pull * 1000) : " · синхронизации ещё не было")));
+      liveFoot(root, m, live);
       return;
     }
     root.appendChild(el("div", "meta foot", "снимок от " + hm(m.t * 1000)));
     refreshButton(root);
+  }
+
+  // ---- вкладка «Графики» (Ф3 RFC 8de6e96e, задача 928f848e): ряды из ответа бота, только живой режим ------------
+  // Поле c ответа: {"tab": подпись, "s": [{"q", "title", "unit", "chart": "bar"|"line", "lo", "hi", "from", "to",
+  // "pts": [["ГГГГ-ММ-ДД", число], …]} | {"q", "title", "u": причина}]} | {"tab", "u": причина}. Состав и подписи — данные
+  // графа (оглавление рядов), страница их не знает. Рисуется SVG: в атрибуты идут ТОЛЬКО числа геометрии и класс,
+  // подписи — textContent.
+  var SVG_NS = "http://www.w3.org/2000/svg";
+  var CHART_W = 300, CHART_H = 120;          // система координат SVG (растягивается на ширину экрана)
+  var CHART_MAX = 8;                          // рядов на вкладке (бот режет раньше; страховка)
+  var CHART_DAYS = 62;                        // дней по оси и точек ряда
+  var CHART_TEXT = 80;
+  var DAY_MS = 24 * 3600 * 1000;
+
+  function cnum(v) { return typeof v === "number" && isFinite(v) ? v : null; }
+  function cday(v) { return typeof v === "string" && RE_DAY.test(v) && realDay(v) ? v : null; }
+
+  function chartsModel(c) {
+    if (!c || typeof c !== "object" || Array.isArray(c)) return null;
+    var out = { tab: str(txt(c.tab, CHART_TEXT)) || "Графики", u: typeof c.u === "string" ? (txt(c.u, 120) || "?") : null, s: [] };
+    var list = Array.isArray(c.s) ? c.s.slice(0, CHART_MAX) : [];
+    for (var i = 0; i < list.length; i++) {
+      var x = list[i];
+      if (!x || typeof x !== "object" || Array.isArray(x)) continue;
+      var title = str(txt(x.title, CHART_TEXT)) || "Ряд";
+      if (typeof x.u === "string") { out.s.push({ title: title, u: txt(x.u, 120) || "?" }); continue; }
+      var seen = {}, pts = [];
+      var raw = Array.isArray(x.pts) ? x.pts : [];
+      for (var j = 0; j < raw.length; j++) {
+        var p = raw[j];
+        if (!Array.isArray(p) || p.length < 2) continue;
+        var d = cday(p[0]), v = cnum(p[1]);
+        if (d === null || v === null || seen[d]) continue;
+        seen[d] = 1;
+        pts.push([d, v]);
+      }
+      pts.sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; });
+      if (pts.length > CHART_DAYS) pts = pts.slice(pts.length - CHART_DAYS);
+      var lo = cnum(x.lo), hi = cnum(x.hi);
+      if (lo !== null && hi !== null && lo > hi) { var tmp = lo; lo = hi; hi = tmp; }
+      out.s.push({ title: title, unit: str(txt(x.unit, 12)), kind: x.chart === "line" ? "line" : "bar",
+                   lo: lo, hi: hi, from: cday(x.from), to: cday(x.to), pts: pts });
+    }
+    return out;
+  }
+
+  function dayMs(d) { var p = RE_DAY.exec(d); return Date.UTC(Number(p[1]), Number(p[2]) - 1, Number(p[3])); }
+  function msDay(ms) { var x = new Date(ms); return x.getUTCFullYear() + "-" + pad2(x.getUTCMonth() + 1) + "-" + pad2(x.getUTCDate()); }
+  function dm(d) { var p = RE_DAY.exec(d); return p[3] + "." + p[2]; }
+  function fnum(v) { return String(Math.round(v * 10) / 10).replace(".", ","); }
+
+  // дни оси: окно ряда (from…to), без окна — от первой точки до последней; не больше CHART_DAYS последних
+  function chartDays(s) {
+    var a = s.from, b = s.to;
+    if (!a || !b || a > b) {
+      if (!s.pts.length) return [];
+      a = s.pts[0][0]; b = s.pts[s.pts.length - 1][0];
+    }
+    var out = [];
+    for (var t = dayMs(b), k = 0; k < CHART_DAYS && t >= dayMs(a); t -= DAY_MS, k++) out.unshift(msDay(t));
+    return out;
+  }
+
+  function svgEl(tag, cls, attrs) {
+    var e = document.createElementNS(SVG_NS, tag);
+    if (cls) e.setAttribute("class", cls);
+    for (var k in attrs) if (Object.prototype.hasOwnProperty.call(attrs, k)) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+
+  function r1(v) { return Math.round(v * 10) / 10; }
+
+  function chartSvg(s, days) {
+    var svg = svgEl("svg", "ch-svg", { viewBox: "0 0 " + CHART_W + " " + CHART_H, preserveAspectRatio: "none" });
+    var idx = {}, i;
+    for (i = 0; i < days.length; i++) idx[days[i]] = i;
+    var pts = s.pts.filter(function (p) { return idx[p[0]] !== undefined; });
+    var slot = CHART_W / Math.max(days.length, 1);
+    var lastDay = pts.length ? pts[pts.length - 1][0] : null;
+    if (s.kind === "bar") {
+      var top = 0;
+      for (i = 0; i < pts.length; i++) top = Math.max(top, pts[i][1]);
+      if (s.hi !== null) top = Math.max(top, s.hi);
+      top = top > 0 ? top * 1.08 : 1;
+      for (i = 0; i < pts.length; i++) {
+        var v = Math.max(pts[i][1], 0), h = r1(v / top * CHART_H);
+        var r = svgEl("rect", pts[i][0] === lastDay ? "ch-bar last" : "ch-bar",
+                      { x: r1(idx[pts[i][0]] * slot + slot * 0.15), y: r1(CHART_H - h), width: r1(slot * 0.7), height: h });
+        r.setAttribute("data-day", pts[i][0]);
+        r.setAttribute("data-v", String(pts[i][1]));
+        svg.appendChild(r);
+      }
+      return svg;
+    }
+    var lo = Infinity, hi = -Infinity;
+    for (i = 0; i < pts.length; i++) { lo = Math.min(lo, pts[i][1]); hi = Math.max(hi, pts[i][1]); }
+    if (s.lo !== null) lo = Math.min(lo, s.lo);
+    if (s.hi !== null) hi = Math.max(hi, s.hi);
+    if (!isFinite(lo)) return svg;
+    var padv = Math.max((hi - lo) * 0.1, 0.5);
+    lo -= padv; hi += padv;
+    var y = function (v) { return r1(CHART_H - (v - lo) / (hi - lo) * CHART_H); };
+    if (s.lo !== null && s.hi !== null) {
+      var band = svgEl("rect", "ch-band", { x: 0, y: y(s.hi), width: CHART_W, height: r1(y(s.lo) - y(s.hi)) });
+      band.setAttribute("data-band", fnum(s.lo) + "–" + fnum(s.hi));
+      svg.appendChild(band);
+    }
+    var line = [];
+    for (i = 0; i < pts.length; i++) line.push(r1(idx[pts[i][0]] * slot + slot / 2) + "," + y(pts[i][1]));
+    if (line.length > 1) svg.appendChild(svgEl("polyline", "ch-line", { points: line.join(" ") }));
+    for (i = 0; i < pts.length; i++) {
+      var pv = pts[i][1];
+      var out = (s.lo !== null && pv < s.lo) || (s.hi !== null && pv > s.hi);
+      var c = svgEl("circle", out ? "ch-pt out" : "ch-pt",
+                    { cx: r1(idx[pts[i][0]] * slot + slot / 2), cy: y(pv), r: pts[i][0] === lastDay ? 4 : 2.5 });
+      c.setAttribute("data-day", pts[i][0]);
+      c.setAttribute("data-v", String(pv));
+      if (out) c.setAttribute("data-out", "1");
+      svg.appendChild(c);
+    }
+    return svg;
+  }
+
+  function chartCard(parent, s) {
+    var box = el("div", "card chart");
+    box.setAttribute("data-chart", s.u ? "u" : s.kind);
+    box.appendChild(el("div", "ch-title", s.title));
+    parent.appendChild(box);
+    if (s.u) { box.appendChild(el("div", "empty", "Ряд не собран — бот не смог прочитать граф.")); return; }
+    var days = chartDays(s);
+    var unit = s.unit ? " " + s.unit : "";
+    var inWin = s.pts.filter(function (p) { return days.indexOf(p[0]) >= 0; });
+    if (!inWin.length) {
+      box.appendChild(el("div", "empty", "За " + (days.length || 30) + " дн. записей нет."));
+      return;
+    }
+    var last = inWin[inWin.length - 1], sum = 0;
+    for (var i = 0; i < inWin.length; i++) sum += inWin[i][1];
+    var parts = ["сейчас " + fnum(last[1]) + unit + " (" + dm(last[0]) + ")", "в среднем " + fnum(sum / inWin.length) + unit,
+                 "дней с записью " + inWin.length + " из " + days.length];
+    if (s.lo !== null && s.hi !== null) parts.push("коридор " + fnum(s.lo) + "–" + fnum(s.hi) + unit);
+    box.appendChild(el("div", "ch-sum", parts.join(" · ")));
+    box.appendChild(chartSvg(s, days));
+    var ax = el("div", "ch-axis");
+    ax.appendChild(el("span", "", dm(days[0])));
+    ax.appendChild(el("span", "", dm(days[days.length - 1])));
+    box.appendChild(ax);
+  }
+
+  // вкладки живого режима: показываются, когда ответ бота несёт поле c (бот до Ф3 — без вкладок)
+  function tabBar(root, cur, m) {
+    var bar = el("div", "tabs");
+    var defs = [["today", "Сегодня"], ["charts", m.c.tab]];
+    for (var i = 0; i < defs.length; i++) {
+      (function (id, title) {
+        var b = el("button", "tab", title);
+        b.type = "button";
+        b.setAttribute("data-nav", "tab-" + id);
+        if (id === cur) b.setAttribute("data-cur", "1");
+        b.addEventListener("click", function () {
+          if (!LIVE || LIVE.tab === id) return;
+          LIVE.tab = id;
+          var last = LIVE.last || ["fresh", "", ""];
+          liveRender(last[0], last[1], last[2]);
+        });
+        bar.appendChild(b);
+      })(defs[i][0], defs[i][1]);
+    }
+    root.appendChild(bar);
+  }
+
+  function liveFoot(root, m, live) {
+    root.appendChild(el("div", "meta foot", "собрано в " + hm(m.t * 1000) +
+      (typeof live.pull === "number" && live.pull > 0 ? " · синхронизация " + hm(live.pull * 1000) : " · синхронизации ещё не было")));
+  }
+
+  function renderCharts(root, m, now, live) {
+    root.setAttribute("data-screen", "ok");
+    root.setAttribute("data-view", "charts");
+    root.setAttribute("data-live", live.state);
+    root.textContent = "";
+    tabBar(root, "charts", m);
+    root.appendChild(el("h1", "", m.c.tab));
+    if (live.banner) root.appendChild(el("div", "banner " + (live.cls || "info"), live.banner));
+    var box = el("div", "");
+    box.setAttribute("data-section", "c");
+    root.appendChild(box);
+    if (m.c.u) box.appendChild(el("div", "empty", "Графики не собраны — бот не смог прочитать граф."));
+    else if (!m.c.s.length) box.appendChild(el("div", "empty", "Рядов нет — их состав задаётся в графе."));
+    for (var i = 0; i < m.c.s.length; i++) chartCard(box, m.c.s[i]);
+    liveFoot(root, m, live);
   }
 
   // ---- живой режим (RFC живого мини-приложения, Ф1): данные со службы на Mac при каждом открытии ------------------
@@ -1155,6 +1367,7 @@
       }
     }
     m.pull = typeof o.pull === "number" && isFinite(o.pull) && o.pull > 0 ? o.pull : null;
+    m.c = chartsModel(o.c);      // Ф3: вкладка «Графики»; бот до Ф3 его не шлёт ⇒ null, вкладок нет
     m.live = true;
     return { state: "ok", m: m };
   }
@@ -1208,7 +1421,9 @@
     L.last = [state, banner, cls];
     if (L.scr) return;           // открыт экран задачи (Ф2.3): сводка нарисуется при «Назад»
     if (L.cur) {
-      renderToday(L.root, L.cur.m, Date.now(), { state: state, banner: banner, cls: cls, pull: L.cur.m.pull });
+      var lv = { state: state, banner: banner, cls: cls, pull: L.cur.m.pull };
+      if (L.tab === "charts" && L.cur.m.c) renderCharts(L.root, L.cur.m, Date.now(), lv);
+      else renderToday(L.root, L.cur.m, Date.now(), lv);
       return;
     }
     header(L.root, "");
@@ -1691,7 +1906,7 @@
   }
 
   function liveMain(root, svc, init) {
-    LIVE = { svc: svc, root: root, token: null, req: null, opened: Date.now(), cur: null, scr: null, last: null };
+    LIVE = { svc: svc, root: root, token: null, req: null, opened: Date.now(), cur: null, scr: null, last: null, tab: "today" };
     if (tg && tg.BackButton && typeof tg.BackButton.onClick === "function") {
       try { tg.BackButton.onClick(function () { screenBack(); }); } catch (e) { /* старый клиент */ }
     }
