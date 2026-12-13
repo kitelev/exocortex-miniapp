@@ -1410,7 +1410,8 @@
   }
 
   function screenOpen(kind, it) {
-    if (!LIVE || !LIVE.token || !it || !it.uid) return;
+    if (!LIVE || !it || !it.uid) return;
+    if (!LIVE.token) { setStatus("⏳ Связь с Mac ещё не установлена — открой задачу через пару секунд."); return; }
     var S = { u: it.uid, kind: kind, it: it, s: null, wait: null, t0: Date.now(), busy: false, confirm: null,
               stale: false, note: kind === "p" ? "Загружаю кнопки…" : "" };
     LIVE.scr = S;
@@ -1491,8 +1492,10 @@
   function screenPressed(S, b) {
     if (LIVE.scr !== S) return;
     S.busy = false;
-    if (b && typeof b.t === "number" && isFinite(b.t)) {   // бот пересчитывает экран после нажатия — ждём его
-      S.wait = b.t;
+    // итог несёт scr — момент, когда бот поставил пересчёт экрана; нет scr (просрочено, прервано, сбой) — пересчёта не
+    // будет, ждать нечего: кнопки снова доступны (ревью Ф2.3: прежде ждали по t итога — он позже пересчёта, и 90 с впустую)
+    if (b && typeof b.scr === "number" && isFinite(b.scr)) {
+      S.wait = b.scr;
       S.stale = true;
       S.t0 = Date.now();
       screenLater(S, "Обновляю кнопки…");
