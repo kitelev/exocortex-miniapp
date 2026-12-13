@@ -185,6 +185,12 @@
   .item.open .label::after { content: " ›"; color: var(--hint); }
   .actions .start.confirm { background: var(--danger); }
   .actions .start.chat { background: var(--section); color: var(--link); }
+  /* ввод значений на экране задачи (Ф2.4): форма под кнопкой; системный ввод даты и времени */
+  .form { display: flex; flex-direction: column; gap: 8px; background: var(--section); border-radius: 12px;
+          padding: 10px 14px; }
+  .form label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--hint); }
+  .form input { font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--hint);
+                border-radius: 8px; padding: 8px 10px; min-height: 40px; width: 100%; box-sizing: border-box; }
   #status:empty { display: none; }
   #status {
     position: sticky; bottom: 0; margin: 16px -4px 0; padding: 12px 14px; border-radius: 12px;
@@ -1352,7 +1358,7 @@
   }
 
   // → ключ идемпотентности | "" (не отправлено). Кнопка (необязательна) заблокирована до итога.
-  // opt (Ф2.3, необязателен): {y: второе касание «Точно?», onEnd(итог бота | null)}
+  // opt (Ф2.3, необязателен): {y: второе касание «Точно?», onEnd(итог бота | null), inp (Ф2.4): {поле: значение}}
   function livePress(key, label, btn, opt) {
     label = str(label) || "нажатие";
     if (!LIVE || !LIVE.token) { setStatus("⚠️ Нет связи со службой — «" + label + "» не отправлено."); return ""; }
@@ -1366,6 +1372,7 @@
               onEnd: typeof opt.onEnd === "function" ? opt.onEnd : null };
     var body = { k: k, a: key, t: p.t0 };
     if (opt.y === true) body.y = true;
+    if (opt.inp && typeof opt.inp === "object") body["in"] = opt.inp;   // Ф2.4: значения полей ввода экрана задачи
     p.body = JSON.stringify(body);
     if (p.btn) p.btn.disabled = true;
     setStatus("⏳ «" + label + "» — отправляю…");
@@ -1379,11 +1386,60 @@
   // l:<подпись>,c:<«Точно?» 0|1>,in:<нужен ввод 0|1>}],"err":<причина|null>}. Кнопка — нажатие `pl|<p>|<uid>` (ключ на
   // касание, итог по ключу — как у прочих нажатий); «Точно?» — второе касание той же кнопки (поле y). После итога
   // кнопки заблокированы, пока не придёт экран, посчитанный не раньше итога (бот пересчитывает его после нажатия).
-  // Кнопка с вводом (in) — Ф2.4: касание просит бота открыть карточку задачи в чате, записи нет.
+  // Кнопка с вводом значений (fi, Ф2.4): [{n:<имя>,t:<text|date|time|datetime>,l:<подпись>,r:<обязательно 0|1>,d?:<умолчание>}] —
+  // касание открывает форму под кнопками; «Записать» (у корзины — затем «Точно?») шлёт значения полем in нажатия.
+  // Тип ввода — из данных бота (inputFields карточки); незнакомый тип бот не присылает. Кнопка с вводом без fi
+  // («✎ в чат») — касание просит бота открыть карточку задачи в чате, записи нет.
   var SCREEN_POLL_MS = 2000;
   var SCREEN_MAX_MS = 90 * 1000;   // дольше не ждём: card у бота — до 19 с на p90, тик бота 1 с
   var SCREEN_BT_MAX = 12;
   var RE_P8 = /^[0-9a-f]{8}$/;
+  var FI_MAX = 4, FI_VALUE_MAX = 500, FI_BYTES_MAX = 4096;   // = службе: in целиком ≤ 4096 байт UTF-8
+  var RE_FI_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+  var FI_INPUT = { text: "text", date: "date", time: "time", datetime: "datetime-local" };
+  var FI_FORM = { date: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/, time: /^[0-9]{2}:[0-9]{2}(:[0-9]{2})?$/,
+                  datetime: /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?$/ };
+
+  // ввод кнопки экрана → [{n,t,l,r,d}] | null (не те — кнопка останется «✎ в чат»)
+  function screenFields(fi) {
+    if (!Array.isArray(fi) || !fi.length || fi.length > FI_MAX) return null;
+    var out = [], seen = Object.create(null);   // имя «constructor» — не член Object (ревью Ф2.4)
+    for (var i = 0; i < fi.length; i++) {
+      var f = fi[i];
+      if (!f || typeof f.n !== "string" || !RE_FI_NAME.test(f.n) || seen[f.n] || !FI_INPUT.hasOwnProperty(f.t) ||
+          typeof f.l !== "string") return null;
+      seen[f.n] = 1;
+      out.push({ n: f.n, t: f.t, l: txt(f.l, 60) || f.n, r: f.r === 1,
+                 d: typeof f.d === "string" && f.d.length <= FI_VALUE_MAX ? f.d : "" });
+    }
+    return out;
+  }
+
+  // значение из формы годится? (пустое обязательное — нет; дата и время — системная форма ввода)
+  function fieldOk(f, v) {
+    v = typeof v === "string" ? v.trim() : "";
+    if (!v) return !f.r;
+    if (v.length > FI_VALUE_MAX) return false;
+    if (f.t === "text") return !/[\u0000-\u001f\u007f\u2028\u2029]/.test(v);
+    return FI_FORM[f.t].test(v);
+  }
+
+  // значения формы, которые уйдут полем in: обрезаны, пустые не уходят
+  function inputOf(bt, vals) {
+    var inp = {};
+    for (var j = 0; j < bt.fi.length; j++) {
+      var v = typeof vals[bt.fi[j].n] === "string" ? vals[bt.fi[j].n].trim() : "";
+      if (v) inp[bt.fi[j].n] = v;
+    }
+    return inp;
+  }
+
+  function formOk(bt, vals) {
+    for (var i = 0; i < bt.fi.length; i++) if (!fieldOk(bt.fi[i], vals[bt.fi[i].n])) return false;
+    try {   // байтовый предел службы (400 bad-input иначе); одиночный суррогат — URIError ⇒ не годится
+      return unescape(encodeURIComponent(JSON.stringify(inputOf(bt, vals)))).length <= FI_BYTES_MAX;
+    } catch (e) { return false; }
+  }
 
   function screenModel(o, u) {
     if (!o || typeof o !== "object" || Array.isArray(o) || o.v !== "screen" || o.f !== 1 || o.u !== u) return null;
@@ -1395,7 +1451,8 @@
         if (!b || typeof b.p !== "string" || !RE_P8.test(b.p) || typeof b.l !== "string") continue;
         var l = txt(b.l, 40);
         if (!l) continue;
-        bt.push({ p: b.p, l: l, c: b.c === 1, inp: b["in"] === 1 });
+        var fi = b["in"] === 1 ? screenFields(b.fi) : null;
+        bt.push({ p: b.p, l: l, c: b.c === 1, inp: b["in"] === 1, fi: fi });
       }
     }
     return { t: o.t, bt: bt, st: typeof o.st === "string" ? txt(o.st, 60) : "",
@@ -1413,7 +1470,7 @@
     if (!LIVE || !it || !it.uid) return;
     if (!LIVE.token) { setStatus("⏳ Связь с Mac ещё не установлена — открой задачу через пару секунд."); return; }
     var S = { u: it.uid, kind: kind, it: it, s: null, wait: null, t0: Date.now(), busy: false, confirm: null,
-              stale: false, note: kind === "p" ? "Загружаю кнопки…" : "" };
+              stale: false, note: kind === "p" ? "Загружаю кнопки…" : "", form: null, vals: {}, valsFor: null };
     LIVE.scr = S;
     backButton(true);
     screenRender();
@@ -1480,18 +1537,80 @@
   function screenTap(bt) {
     var S = LIVE && LIVE.scr;
     if (!S || S.busy || S.stale) return;
-    if (bt.c && !bt.inp && S.confirm !== bt.p) { S.confirm = bt.p; screenRender(); return; }   // первое касание
-    var y = S.confirm === bt.p;
+    if (bt.fi && S.form !== bt.p) {               // Ф2.4: касание кнопки с вводом открывает форму, записи нет
+      S.form = bt.p;
+      S.confirm = null;
+      if (S.valsFor !== bt.p) {                    // введённое живёт, пока не записано (отказ бота — ввод цел)
+        S.vals = {};
+        S.valsFor = bt.p;
+        for (var i = 0; i < bt.fi.length; i++) S.vals[bt.fi[i].n] = bt.fi[i].d;
+      }
+      screenRender();
+      return;
+    }
+    if (bt.fi && !formOk(bt, S.vals)) { S.confirm = null; screenRender(); return; }   // не заполнено — ни «Точно?», ни отправки
+    if (bt.c && (!bt.inp || bt.fi) && S.confirm !== bt.p) { S.confirm = bt.p; screenRender(); return; }   // первое касание
+    var y = S.confirm === bt.p, inp = null;
+    if (bt.fi) inp = inputOf(bt, S.vals);
     S.confirm = null;
+    S.form = null;
     S.busy = true;
     screenRender();
-    var k = livePress("pl|" + bt.p + "|" + S.u, bt.l, null, { y: y, onEnd: function (b) { screenPressed(S, b); } });
+    var k = livePress("pl|" + bt.p + "|" + S.u, bt.l, null,
+                      { y: y, inp: inp, onEnd: function (b) { screenPressed(S, b); } });
     if (!k) { S.busy = false; screenRender(); }
+  }
+
+  // форма полей кнопки bt: подпись и системное поле на каждое; «Записать» доступна, когда значения годятся
+  function screenForm(S, bt) {
+    var f = el("div", "form");
+    f.setAttribute("data-form", bt.p);
+    var go = el("button", "start" + (S.confirm === bt.p ? " confirm" : ""),
+                S.confirm === bt.p ? "Точно? " + bt.l : bt.c ? bt.l + " →" : "Записать «" + bt.l + "»");
+    for (var i = 0; i < bt.fi.length; i++) {
+      (function (fd) {
+        var lab = el("label", "", fd.l + (fd.r ? " *" : ""));
+        var inp = document.createElement("input");
+        inp.type = FI_INPUT[fd.t];
+        inp.name = fd.n;
+        inp.setAttribute("data-field", fd.n);
+        if (fd.t === "text") inp.maxLength = FI_VALUE_MAX;
+        if (fd.t === "datetime" || fd.t === "time") inp.step = "60";
+        inp.value = typeof S.vals[fd.n] === "string" ? S.vals[fd.n] : "";
+        inp.disabled = S.busy || S.stale;
+        inp.addEventListener("input", function () {
+          if (LIVE.scr !== S) return;
+          S.vals[fd.n] = inp.value;
+          if (S.confirm === bt.p) {                    // правка после «Точно?» — спросить заново (без перерисовки: фокус)
+            S.confirm = null;
+            go.className = "start";
+            go.textContent = bt.l + " →";
+            go.setAttribute("data-confirm", "0");
+          }
+          go.disabled = S.busy || S.stale || !formOk(bt, S.vals);
+        });
+        lab.appendChild(inp);
+        f.appendChild(lab);
+      })(bt.fi[i]);
+    }
+    go.type = "button";
+    go.setAttribute("data-submit", bt.p);
+    if (S.confirm === bt.p) go.setAttribute("data-confirm", "1");
+    go.disabled = S.busy || S.stale || !formOk(bt, S.vals);
+    go.addEventListener("click", function () { screenTap(bt); });
+    f.appendChild(go);
+    var no = el("button", "start chat", "Отмена");
+    no.type = "button";
+    no.setAttribute("data-nav", "form-no");
+    no.addEventListener("click", function () { if (LIVE.scr === S) { S.form = null; S.confirm = null; screenRender(); } });
+    f.appendChild(no);
+    return f;
   }
 
   function screenPressed(S, b) {
     if (LIVE.scr !== S) return;
     S.busy = false;
+    if (b && b.st === "done") { S.vals = {}; S.valsFor = null; }   // записано — введённое больше не нужно
     // итог несёт scr — момент, когда бот поставил пересчёт экрана; нет scr (просрочено, прервано, сбой) — пересчёта не
     // будет, ждать нечего: кнопки снова доступны (ревью Ф2.3: прежде ждали по t итога — он позже пересчёта, и 90 с впустую)
     if (b && typeof b.scr === "number" && isFinite(b.scr)) {
@@ -1539,19 +1658,22 @@
     var bts = S.s && !S.s.err ? S.s.bt : [];
     for (var i = 0; i < bts.length; i++) {
       (function (bt) {
+        if (bt.fi && S.form === bt.p) { box.appendChild(screenForm(S, bt)); return; }   // Ф2.4: открытая форма
         var conf = S.confirm === bt.p;
-        var b = el("button", "start" + (conf ? " confirm" : bt.inp ? " chat" : ""),
-                   conf ? "Точно? " + bt.l : bt.inp ? bt.l + " ✎ в чат" : bt.l);
+        var chat = bt.inp && !bt.fi;
+        var b = el("button", "start" + (conf ? " confirm" : chat ? " chat" : ""),
+                   conf ? "Точно? " + bt.l : chat ? bt.l + " ✎ в чат" : bt.fi ? bt.l + " ✎" : bt.l);
         b.type = "button";
         b.setAttribute("data-key", "pl|" + bt.p + "|" + S.u);
         b.setAttribute("data-kind", "pl");
         if (conf) b.setAttribute("data-confirm", "1");
+        if (bt.fi) b.setAttribute("data-fields", String(bt.fi.length));
         b.disabled = S.busy || S.stale;
         b.addEventListener("click", function () { screenTap(bt); });
         box.appendChild(b);
       })(bts[i]);
     }
-    if (S.confirm) {
+    if (S.confirm && S.confirm !== S.form) {
       var no = el("button", "start chat", "Отмена");
       no.type = "button";
       no.setAttribute("data-nav", "no");
