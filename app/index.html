@@ -1394,7 +1394,7 @@
   var SCREEN_MAX_MS = 90 * 1000;   // дольше не ждём: card у бота — до 19 с на p90, тик бота 1 с
   var SCREEN_BT_MAX = 12;
   var RE_P8 = /^[0-9a-f]{8}$/;
-  var FI_MAX = 4, FI_VALUE_MAX = 500;
+  var FI_MAX = 4, FI_VALUE_MAX = 500, FI_BYTES_MAX = 4096;   // = службе: in целиком ≤ 4096 байт UTF-8
   var RE_FI_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
   var FI_INPUT = { text: "text", date: "date", time: "time", datetime: "datetime-local" };
   var FI_FORM = { date: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/, time: /^[0-9]{2}:[0-9]{2}(:[0-9]{2})?$/,
@@ -1403,7 +1403,7 @@
   // ввод кнопки экрана → [{n,t,l,r,d}] | null (не те — кнопка останется «✎ в чат»)
   function screenFields(fi) {
     if (!Array.isArray(fi) || !fi.length || fi.length > FI_MAX) return null;
-    var out = [], seen = {};
+    var out = [], seen = Object.create(null);   // имя «constructor» — не член Object (ревью Ф2.4)
     for (var i = 0; i < fi.length; i++) {
       var f = fi[i];
       if (!f || typeof f.n !== "string" || !RE_FI_NAME.test(f.n) || seen[f.n] || !FI_INPUT.hasOwnProperty(f.t) ||
@@ -1424,9 +1424,21 @@
     return FI_FORM[f.t].test(v);
   }
 
+  // значения формы, которые уйдут полем in: обрезаны, пустые не уходят
+  function inputOf(bt, vals) {
+    var inp = {};
+    for (var j = 0; j < bt.fi.length; j++) {
+      var v = typeof vals[bt.fi[j].n] === "string" ? vals[bt.fi[j].n].trim() : "";
+      if (v) inp[bt.fi[j].n] = v;
+    }
+    return inp;
+  }
+
   function formOk(bt, vals) {
     for (var i = 0; i < bt.fi.length; i++) if (!fieldOk(bt.fi[i], vals[bt.fi[i].n])) return false;
-    return true;
+    try {   // байтовый предел службы (400 bad-input иначе); одиночный суррогат — URIError ⇒ не годится
+      return unescape(encodeURIComponent(JSON.stringify(inputOf(bt, vals)))).length <= FI_BYTES_MAX;
+    } catch (e) { return false; }
   }
 
   function screenModel(o, u) {
@@ -1458,7 +1470,7 @@
     if (!LIVE || !it || !it.uid) return;
     if (!LIVE.token) { setStatus("⏳ Связь с Mac ещё не установлена — открой задачу через пару секунд."); return; }
     var S = { u: it.uid, kind: kind, it: it, s: null, wait: null, t0: Date.now(), busy: false, confirm: null,
-              stale: false, note: kind === "p" ? "Загружаю кнопки…" : "", form: null, vals: {} };
+              stale: false, note: kind === "p" ? "Загружаю кнопки…" : "", form: null, vals: {}, valsFor: null };
     LIVE.scr = S;
     backButton(true);
     screenRender();
@@ -1528,21 +1540,18 @@
     if (bt.fi && S.form !== bt.p) {               // Ф2.4: касание кнопки с вводом открывает форму, записи нет
       S.form = bt.p;
       S.confirm = null;
-      S.vals = {};
-      for (var i = 0; i < bt.fi.length; i++) S.vals[bt.fi[i].n] = bt.fi[i].d;
+      if (S.valsFor !== bt.p) {                    // введённое живёт, пока не записано (отказ бота — ввод цел)
+        S.vals = {};
+        S.valsFor = bt.p;
+        for (var i = 0; i < bt.fi.length; i++) S.vals[bt.fi[i].n] = bt.fi[i].d;
+      }
       screenRender();
       return;
     }
     if (bt.fi && !formOk(bt, S.vals)) { S.confirm = null; screenRender(); return; }   // не заполнено — ни «Точно?», ни отправки
     if (bt.c && (!bt.inp || bt.fi) && S.confirm !== bt.p) { S.confirm = bt.p; screenRender(); return; }   // первое касание
     var y = S.confirm === bt.p, inp = null;
-    if (bt.fi) {
-      inp = {};
-      for (var j = 0; j < bt.fi.length; j++) {
-        var v = typeof S.vals[bt.fi[j].n] === "string" ? S.vals[bt.fi[j].n].trim() : "";
-        if (v) inp[bt.fi[j].n] = v;
-      }
-    }
+    if (bt.fi) inp = inputOf(bt, S.vals);
     S.confirm = null;
     S.form = null;
     S.busy = true;
@@ -1601,6 +1610,7 @@
   function screenPressed(S, b) {
     if (LIVE.scr !== S) return;
     S.busy = false;
+    if (b && b.st === "done") { S.vals = {}; S.valsFor = null; }   // записано — введённое больше не нужно
     // итог несёт scr — момент, когда бот поставил пересчёт экрана; нет scr (просрочено, прервано, сбой) — пересчёта не
     // будет, ждать нечего: кнопки снова доступны (ревью Ф2.3: прежде ждали по t итога — он позже пересчёта, и 90 с впустую)
     if (b && typeof b.scr === "number" && isFinite(b.scr)) {
