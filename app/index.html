@@ -12,6 +12,8 @@
   Данные приходят только во фрагменте адреса (#exo=1.<base64url JSON>), на сервер он не уходит.
   Нажатие уходит боту через Telegram.WebApp.sendData: {"v":1,"a":"<ключ кнопки>","t":<мс касания>}.
   «↻ Обновить» (ключ refresh) — бот собирает свежий снимок и присылает в чат новую кнопку «Exocortex».
+  Ключ «Начал»/«Закончил» — start|<uid> / done|<uid> либо ключ размещения pl|<uid8 размещения>|<uid> (Ф2.5, живой режим
+  у бота включён); uid дела — хвост ключа.
   «В работе» — все дела списком [["done|<uid>","<метка>"(,"<начало описания>","<последняя строка>")],…] с кнопкой
   «Закончил»; нажатие на название открывает страницу дела (описание, «Полностью — в чат» = ключ ctx|<uid>, «Закончил»).
   Прежняя форма снимка (одно дело ["<uid>","<метка>",<ещё N>]) тоже читается — снимок бота до перезапуска.
@@ -258,8 +260,10 @@
 
   var UID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
   var RE_AP = new RegExp("^ap\\|" + UID + "$");
-  var RE_START = new RegExp("^start\\|" + UID + "$");
-  var RE_DONE = new RegExp("^done\\|" + UID + "$");
+  // Ф2.5 (RFC 8de6e96e): «Начал»/«Закончил» несут ключ размещения pl|<uid8>|<uid> (живой режим у бота включён);
+  // прежние start|/done| — снимок бота до выката — тоже годны. uid дела — хвост ключа (keyUid).
+  var RE_START = new RegExp("^(?:start|pl\\|[0-9a-f]{8})\\|" + UID + "$");
+  var RE_DONE = new RegExp("^(?:done|pl\\|[0-9a-f]{8})\\|" + UID + "$");
   var RE_MED = new RegExp("^mi\\|" + UID + "\\|[0-9]{8}$");
   var SECTION_NAMES = { w: "дела в работе", f: "постоянные кнопки", h: "подсказки", q: "вопросы",
                         n: "дела на сегодня", e: "последние события", r: "ритуал",
@@ -302,6 +306,8 @@
     }
     return true;
   }
+
+  function keyUid(k) { return String(k).slice(-36); }   // uid дела из ключа «Начал»/«Закончил» любой формы
 
   function keyOk(k, kind) {
     if (typeof k !== "string" || !k || !wellFormed(k) || utf8len(k) > KEY_MAX) return false;
@@ -720,7 +726,7 @@
   }
 
   function navTo(elm, view) {
-    elm.setAttribute("data-nav", view.k + ":" + view.key.slice(5));
+    elm.setAttribute("data-nav", view.k + ":" + keyUid(view.key));
     elm.addEventListener("click", function () { go(view); });
   }
 
@@ -766,7 +772,7 @@
     }
     root.appendChild(box);
     var acts = el("div", "actions");
-    var uid = it.key.slice(5);
+    var uid = keyUid(it.key);
     if (!it.desc || it.desc.head) {
       acts.appendChild(button("start ctx", "ctx", "ctx|" + uid, "Полностью — в чат", si.map, "Полностью в чат: " + it.label, labels));
     }
@@ -776,7 +782,7 @@
 
   function renderRitual(root, m, now, it) {
     var si = sentInfo(m, now), labels = {};
-    var uid = it.key.slice(5);
+    var uid = keyUid(it.key);
     pageHead(root, m, now, "r");
     root.appendChild(el("div", "page-title", it.label));
     var meta = el("div", "meta", "");
@@ -883,7 +889,7 @@
         for (var ri = 0; ri < m.r.length; ri++) {
           var rr = el("div", "row ritual open");
           var rlab = el("div", "label", m.r[ri].label);
-          var rn = m.r[ri].steps ? m.r[ri].steps.length : 0, rk = 0, rd = stepsGet(m.r[ri].key.slice(5));
+          var rn = m.r[ri].steps ? m.r[ri].steps.length : 0, rk = 0, rd = stepsGet(keyUid(m.r[ri].key));
           for (var rj = 0; rj < rn; rj++) if (rd[rj]) rk++;
           rlab.appendChild(el("div", "sub", m.r[ri].steps === null ? "шаги не поместились в снимок"
             : rn ? "шагов " + rn + (rk ? " · отмечено " + rk : "") : "шагов пока нет"));
@@ -905,7 +911,7 @@
           for (var wi = 0; wi < m.w.length; wi++) {
             var wr = el("div", "row doing");
             var wl1 = el("div", "label open", m.w[wi].label);
-            labels["ctx|" + m.w[wi].key.slice(5)] = "Полностью в чат: " + m.w[wi].label;
+            labels["ctx|" + keyUid(m.w[wi].key)] = "Полностью в чат: " + m.w[wi].label;
             navTo(wl1, { k: "w", key: m.w[wi].key });
             wr.appendChild(wl1);
             wr.appendChild(button("start done", "done", m.w[wi].key, "Закончил", sentMap, "Закончил: " + m.w[wi].label, labels));
