@@ -265,7 +265,9 @@
   var LIVE_STORE = "exo-miniapp-live-v1";   // последний ответ службы {a: ответ, s: мс сохранения}
   var LIVE_FORMAT = 1;         // версия ответа службы (поле f)
   var LIVE_POLL_MS = 15 * 1000;             // опрос свежего ответа после открытия
-  var LIVE_POLL_MAX_MS = 510 * 1000;       // дольше не ждём: тик бота до 50 с + окно сборки 5 мин + сборка до 2 мин
+  var LIVE_POLL_FAST_MS = 3 * 1000;         // первую минуту — чаще: бот собирает по открытию за секунды (баг a8b75e96)
+  var LIVE_POLL_FAST_FOR_MS = 60 * 1000;
+  var LIVE_POLL_MAX_MS = 510 * 1000;       // дольше не ждём: худший случай бота без потока просьб — тик до 50 с + окно сборки 5 мин + сборка до 2 мин
   var LIVE_TIMEOUT_MS = 10 * 1000;          // один запрос к службе
   var PRESS_POLL_MS = 1500;                 // опрос итога нажатия
   var PRESS_MAX_MS = 10 * 60 * 1000;        // итога дольше не ждём — «смотри квитанцию в чате»
@@ -1454,7 +1456,8 @@
       return;
     }
     liveRender(state, text, "info");
-    setTimeout(function () { liveToday(); }, LIVE_POLL_MS);
+    var wait = Date.now() - LIVE.opened < LIVE_POLL_FAST_FOR_MS ? LIVE_POLL_FAST_MS : LIVE_POLL_MS;
+    setTimeout(function () { liveToday(); }, wait);
   }
 
   function liveGot(r) {
