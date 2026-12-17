@@ -1693,7 +1693,7 @@
   function screenOpen(kind, it) {
     if (!LIVE || !it || !it.uid) return;
     if (!LIVE.token) { setStatus("⏳ Связь с Mac ещё не установлена — открой задачу через пару секунд."); return; }
-    var S = { u: it.uid, kind: kind, it: it, s: null, wait: null, t0: Date.now(), busy: false, confirm: null,
+    var S = { u: it.uid, kind: kind, it: it, s: null, wait: null, fresh: null, t0: Date.now(), busy: false, confirm: null,
               stale: false, note: kind === "p" ? "Загружаю кнопки…" : "", form: null, vals: {}, valsFor: null };
     LIVE.scr = S;
     backButton(true);
@@ -1709,7 +1709,13 @@
           var s = screenModel(b.screen, S.u);
           if (s) { S.s = s; S.note = ""; screenRender(); return; }
         }
-        if (r.status === 202 && b && typeof b.now === "number") { S.wait = b.now; screenLater(S, "Загружаю кнопки…"); return; }
+        if (r.status === 202 && b && typeof b.now === "number") {
+          // экран не старше показанной сводки годится, как у службы (`ready`): его могла собрать предсборка бота, пока
+          // просьба ждала, — тогда второй сборки не будет (ems__Bug ba900fdb); после нажатия — только свежее нажатия
+          S.wait = b.now;
+          S.fresh = LIVE.cur && LIVE.cur.a && typeof LIVE.cur.a.t === "number" ? LIVE.cur.a.t : null;
+          screenLater(S, "Загружаю кнопки…"); return;
+        }
         screenFail(S, r);
       }, function () { if (LIVE.scr === S) { S.note = "Mac недоступен — кнопки не загрузились."; screenRender(); } })
       .then(null, liveCrash);
@@ -1744,7 +1750,7 @@
         if (LIVE.scr !== S) return;
         if (r.status === 200 && r.body) {
           var s = screenModel(r.body.screen, S.u);
-          if (s && (S.wait === null || s.t >= S.wait)) { S.s = s; S.stale = false; S.note = ""; screenRender(); return; }
+          if (s && (S.wait === null || s.t >= S.wait || (S.fresh !== null && !s.err && s.t >= S.fresh))) { S.s = s; S.stale = false; S.note = ""; screenRender(); return; }
           screenLater(S, S.note || "Загружаю кнопки…");
           return;
         }
@@ -1838,7 +1844,7 @@
     // итог несёт scr — момент, когда бот поставил пересчёт экрана; нет scr (просрочено, прервано, сбой) — пересчёта не
     // будет, ждать нечего: кнопки снова доступны (ревью Ф2.3: прежде ждали по t итога — он позже пересчёта, и 90 с впустую)
     if (b && typeof b.scr === "number" && isFinite(b.scr)) {
-      S.wait = b.scr;
+      S.wait = b.scr; S.fresh = null;
       S.stale = true;
       S.t0 = Date.now();
       screenLater(S, "Обновляю кнопки…");
