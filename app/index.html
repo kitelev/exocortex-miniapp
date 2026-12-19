@@ -181,6 +181,10 @@
     background: var(--section); color: var(--link);
   }
   .tabs .tab[data-cur="1"] { background: var(--button); color: var(--button-text); }
+  .tabs .more { opacity: .6; }
+  /* вкладки из графа (RFC 4fc4aac6): до 8 — переносом строк, а не вылезанием за экран */
+  .tabs { flex-wrap: wrap; }
+  .tabs .tab { min-width: 64px; padding: 0 8px; }
   .chart + .chart { margin-top: 10px; }
   .ch-title { font-size: 16px; font-weight: 600; }
   .ch-sum { color: var(--hint); font-size: 14px; margin: 2px 0 8px; font-variant-numeric: tabular-nums; }
@@ -1075,6 +1079,18 @@
       root.appendChild(el("div", "banner warn", "Сводка за " + dayTitle(m.d) + " от " + hm(m.t * 1000) + " — нажми «Обновить»."));
     }
 
+    todayBody(root, m, now, live, isToday);
+
+    if (live) {
+      liveFoot(root, m, live);
+      return;
+    }
+    root.appendChild(el("div", "meta foot", "снимок от " + hm(m.t * 1000)));
+    refreshButton(root);
+  }
+
+  // разделы «Цели» и «Задачи» сводки дня — у вида «Сегодня» и у блока сводки на вкладке (RFC 4fc4aac6 Ф4)
+  function todayBody(root, m, now, live, isToday) {
     var gb = section(root, "Цели", "g");
     if (m.u.g) {
       gb.appendChild(el("div", "empty", "Цели не собраны — бот не смог прочитать граф."));
@@ -1120,13 +1136,6 @@
       pb.appendChild(pl);
       cutNote(pb, m, "p");
     }
-
-    if (live) {
-      liveFoot(root, m, live);
-      return;
-    }
-    root.appendChild(el("div", "meta foot", "снимок от " + hm(m.t * 1000)));
-    refreshButton(root);
   }
 
   // ---- вкладка «Графики» (Ф3 RFC 8de6e96e, задача 928f848e): ряды из ответа бота, только живой режим ------------
@@ -1277,10 +1286,15 @@
     box.appendChild(ax);
   }
 
-  // вкладки живого режима: показываются, когда ответ бота несёт поле c (бот до Ф3 — без вкладок)
+  // вкладки живого режима: из графа (поле tabs, RFC 4fc4aac6), иначе — «Сегодня» · «Графики», когда ответ несёт поле c
+  // (бот до Ф3 — без вкладок)
   function tabBar(root, cur, m) {
     var bar = el("div", "tabs");
-    var defs = [["today", "Сегодня"], ["charts", m.c.tab]];
+    var defs = [["today", "Сегодня"], ["charts", m.c ? m.c.tab : "Графики"]];
+    if (m.tabs) {
+      defs = [];
+      for (var k = 0; k < m.tabs.tabs.length; k++) defs.push([m.tabs.tabs[k].nav, m.tabs.tabs[k].title]);
+    }
     for (var i = 0; i < defs.length; i++) {
       (function (id, title) {
         var b = el("button", "tab", title);
@@ -1296,7 +1310,120 @@
         bar.appendChild(b);
       })(defs[i][0], defs[i][1]);
     }
+    if (m.tabs && m.tabs.tx) bar.appendChild(el("span", "tab more", "+" + m.tabs.tx));   // вкладок сверх потолка бота
     root.appendChild(bar);
+  }
+
+  // ---- вкладки и блоки из графа (RFC 4fc4aac6 Ф4–Ф5): поле tabs ответа ------------------------------------------
+  // "tabs": [{"id", "title", "blocks": [{"id", "kind": "today"|"charts"|"list"|…, "title"?, "empty"?, "u"?}], "x"?}],
+  // "tx"?, "lists": {id блока: {"r": [[когда, метка, сделано, uid]], "x"?, "u"?}}. Без tabs ⇒ прежний экран.
+  // Вкладка первого блока сводки — ключ навигации «today», первого блока графиков — «charts» (как у прежних вкладок),
+  // прочие — по id. Блок незнакомого вида — плашка, остальные блоки рисуются.
+  var TABS_MAX = 8, TAB_BLOCKS_MAX = 6, TAB_TEXT = 24, BLOCK_TEXT = 80, LIST_MAX = 50, LIST_TEXT = 200, LIST_WHEN = 16;
+
+  function cnt(v) { return typeof v === "number" && isFinite(v) && v >= 1 ? Math.min(Math.floor(v), 999) : 0; }
+
+  function listModel(l) {
+    if (!l || typeof l !== "object" || Array.isArray(l)) return null;
+    var out = { r: [], x: cnt(l.x), u: typeof l.u === "string" ? (txt(l.u, 120) || "?") : null };
+    var rows = Array.isArray(l.r) ? l.r : [];
+    for (var i = 0; i < rows.length && out.r.length < LIST_MAX; i++) {
+      var r = rows[i];
+      if (!Array.isArray(r)) continue;
+      var label = str(txt(r[1], LIST_TEXT));
+      if (!label) continue;
+      out.r.push({ time: str(txt(r[0], LIST_WHEN)) || "", label: label, done: r[2] === 1 ? 1 : 0, uid: liveUid(r[3]), i: i });
+    }
+    return out;
+  }
+
+  function tabsModel(o) {
+    if (!Array.isArray(o.tabs)) return null;
+    var lists = o.lists && typeof o.lists === "object" && !Array.isArray(o.lists) ? o.lists : {};
+    var out = [], seen = {}, has = {};
+    for (var i = 0; i < o.tabs.length && out.length < TABS_MAX; i++) {
+      var t = o.tabs[i];
+      if (!t || typeof t !== "object" || Array.isArray(t) || !liveUid(t.id) || seen[t.id]) continue;
+      seen[t.id] = 1;
+      var tab = { id: t.id, nav: t.id, title: str(txt(t.title, TAB_TEXT)) || "Вкладка", blocks: [], x: cnt(t.x) };
+      var bl = Array.isArray(t.blocks) ? t.blocks : [];
+      for (var j = 0; j < bl.length && tab.blocks.length < TAB_BLOCKS_MAX; j++) {
+        var b = bl[j];
+        if (!b || typeof b !== "object" || Array.isArray(b) || !liveUid(b.id)) continue;
+        var blk = { id: b.id, kind: typeof b.kind === "string" ? b.kind : "?", title: str(txt(b.title, BLOCK_TEXT)),
+                    u: typeof b.u === "string" ? (txt(b.u, 120) || "?") : null, empty: str(txt(b.empty, BLOCK_TEXT)) || "Пусто" };
+        if (blk.kind === "list") blk.list = listModel(lists[b.id]);
+        tab.blocks.push(blk);
+      }
+      for (j = 0; j < tab.blocks.length; j++) {
+        var kd = tab.blocks[j].kind;
+        if ((kd === "today" || kd === "charts") && !has[kd] && tab.nav === tab.id) { tab.nav = kd; has[kd] = 1; }
+      }
+      out.push(tab);
+    }
+    return out.length ? { tabs: out, tx: cnt(o.tx) } : null;
+  }
+
+  function curTab(m) {
+    var ts = m.tabs.tabs;
+    for (var i = 0; i < ts.length; i++) if (ts[i].nav === LIVE.tab) return ts[i];
+    return ts[0];
+  }
+
+  function listBody(root, b) {
+    var box = el("div", "");
+    box.setAttribute("data-section", "list:" + b.id);
+    root.appendChild(box);
+    var L = b.list;
+    if (!L) { box.appendChild(el("div", "empty", "Строки не собраны — бот их не прислал.")); return; }
+    if (L.u) { box.appendChild(el("div", "empty", "Не собрано: " + L.u)); return; }
+    if (!L.r.length) box.appendChild(el("div", "empty", b.empty));
+    else {
+      var l = el("div", "list");
+      for (var i = 0; i < L.r.length; i++) {
+        var it = L.r[i];
+        l.appendChild(todayItem(it.time || null, it.label, it.done, it.uid, it.uid ? screenOpener("p", it) : null));
+      }
+      box.appendChild(l);
+    }
+    if (L.x) box.appendChild(el("div", "note", "Не показано: ещё " + L.x + "."));
+  }
+
+  function renderBlock(root, m, now, live, b, isToday) {
+    if (b.title) root.appendChild(el("h2", "", b.title));
+    if (b.kind === "today") {
+      if (b.u) root.appendChild(el("div", "banner warn", b.u));
+      todayBody(root, m, now, live, isToday);
+    } else if (b.u) {
+      root.appendChild(el("div", "empty", "Блок не собран: " + b.u));
+    } else if (b.kind === "charts") {
+      chartsBody(root, m);
+    } else if (b.kind === "list") {
+      listBody(root, b);
+    } else {
+      var w = el("div", "banner warn", "Блок не поддерживается этой версией страницы — закрой приложение и открой заново.");
+      w.setAttribute("data-block", "unsupported");
+      root.appendChild(w);
+    }
+  }
+
+  function renderTab(root, m, now, live) {
+    var tab = curTab(m), today = false, i;
+    LIVE.tab = tab.nav;
+    for (i = 0; i < tab.blocks.length; i++) if (tab.blocks[i].kind === "today") today = true;
+    var ageMin = (now - m.t * 1000) / 60000, isToday = m.d === todayYmd(now);
+    var stale = today && (!isToday || ageMin > STALE_MIN || ageMin < -FUTURE_SKEW_MIN);   // как у вида «Сегодня»
+    root.setAttribute("data-screen", stale ? "stale" : "ok");
+    root.setAttribute("data-view", tab.nav === "today" || tab.nav === "charts" ? tab.nav : "tab");
+    root.setAttribute("data-live", live.state);
+    root.textContent = "";
+    tabBar(root, tab.nav, m);
+    root.appendChild(el("h1", "", today ? dayTitle(m.d) : tab.title));
+    if (live.banner) root.appendChild(el("div", "banner " + (live.cls || "info"), live.banner));
+    if (!tab.blocks.length) root.appendChild(el("div", "empty", "Пусто"));
+    for (i = 0; i < tab.blocks.length; i++) renderBlock(root, m, now, live, tab.blocks[i], isToday);
+    if (tab.x) root.appendChild(el("div", "note", "Не показано блоков: ещё " + tab.x + " — на вкладке не больше " + TAB_BLOCKS_MAX + "."));
+    liveFoot(root, m, live);
   }
 
   function liveFoot(root, m, live) {
@@ -1312,15 +1439,21 @@
     tabBar(root, "charts", m);
     root.appendChild(el("h1", "", m.c.tab));
     if (live.banner) root.appendChild(el("div", "banner " + (live.cls || "info"), live.banner));
+    chartsBody(root, m);
+    liveFoot(root, m, live);
+  }
+
+  // ряды графиков — у вкладки «Графики» и у блока графиков на вкладке (RFC 4fc4aac6 Ф4)
+  function chartsBody(root, m) {
     var box = el("div", "");
     box.setAttribute("data-section", "c");
     root.appendChild(box);
+    if (!m.c) { box.appendChild(el("div", "empty", "Графики не собраны — бот их не прислал.")); return; }
     if (m.c.u) box.appendChild(el("div", "empty", "Графики не собраны — бот не смог прочитать граф."));
     else if (!m.c.s.length) box.appendChild(el("div", "empty", "Рядов нет — их состав задаётся в графе."));
     for (var i = 0; i < m.c.s.length; i++) chartCard(box, m.c.s[i]);
     // RFC 4fc4aac6 Ф0: рядов в оглавлении больше потолка бота — сказать, а не молча срезать
     if (m.c.x) box.appendChild(el("div", "note", "Не показано: ещё " + m.c.x + " — на вкладке не больше " + CHART_MAX + " графиков."));
-    liveFoot(root, m, live);
   }
 
   // ---- живой режим (RFC живого мини-приложения, Ф1): данные со службы на Mac при каждом открытии ------------------
@@ -1373,6 +1506,7 @@
     }
     m.pull = typeof o.pull === "number" && isFinite(o.pull) && o.pull > 0 ? o.pull : null;
     m.c = chartsModel(o.c);      // Ф3: вкладка «Графики»; бот до Ф3 его не шлёт ⇒ null, вкладок нет
+    m.tabs = tabsModel(o);       // RFC 4fc4aac6: вкладки и блоки из графа; без tabs ⇒ null, прежний экран
     m.live = true;
     return { state: "ok", m: m };
   }
@@ -1427,7 +1561,8 @@
     if (L.scr) return;           // открыт экран задачи (Ф2.3): сводка нарисуется при «Назад»
     if (L.cur) {
       var lv = { state: state, banner: banner, cls: cls, pull: L.cur.m.pull };
-      if (L.tab === "charts" && L.cur.m.c) renderCharts(L.root, L.cur.m, Date.now(), lv);
+      if (L.cur.m.tabs) renderTab(L.root, L.cur.m, Date.now(), lv);
+      else if (L.tab === "charts" && L.cur.m.c) renderCharts(L.root, L.cur.m, Date.now(), lv);
       else renderToday(L.root, L.cur.m, Date.now(), lv);
       return;
     }
@@ -1869,7 +2004,7 @@
     root.textContent = "";
     root.setAttribute("data-view", "task");
     root.setAttribute("data-screen", S.kind === "g" ? "goal" : "task");
-    var back = el("button", "back", "‹ Сегодня");
+    var back = el("button", "back", "‹ " + (LIVE.cur && LIVE.cur.m.tabs ? curTab(LIVE.cur.m).title : "Сегодня"));
     back.type = "button";
     back.setAttribute("data-nav", "back");
     back.addEventListener("click", screenBack);
