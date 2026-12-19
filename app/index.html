@@ -1146,7 +1146,8 @@
 
   function chartsModel(c) {
     if (!c || typeof c !== "object" || Array.isArray(c)) return null;
-    var out = { tab: str(txt(c.tab, CHART_TEXT)) || "Графики", u: typeof c.u === "string" ? (txt(c.u, 120) || "?") : null, s: [] };
+    var out = { tab: str(txt(c.tab, CHART_TEXT)) || "Графики", u: typeof c.u === "string" ? (txt(c.u, 120) || "?") : null, s: [],
+                x: (typeof c.x === "number" && isFinite(c.x) && c.x >= 1) ? Math.min(Math.floor(c.x), 999) : 0 };
     var list = Array.isArray(c.s) ? c.s.slice(0, CHART_MAX) : [];
     for (var i = 0; i < list.length; i++) {
       var x = list[i];
@@ -1317,6 +1318,8 @@
     if (m.c.u) box.appendChild(el("div", "empty", "Графики не собраны — бот не смог прочитать граф."));
     else if (!m.c.s.length) box.appendChild(el("div", "empty", "Рядов нет — их состав задаётся в графе."));
     for (var i = 0; i < m.c.s.length; i++) chartCard(box, m.c.s[i]);
+    // RFC 4fc4aac6 Ф0: рядов в оглавлении больше потолка бота — сказать, а не молча срезать
+    if (m.c.x) box.appendChild(el("div", "note", "Не показано: ещё " + m.c.x + " — на вкладке не больше " + CHART_MAX + " графиков."));
     liveFoot(root, m, live);
   }
 
