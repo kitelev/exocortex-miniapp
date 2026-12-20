@@ -1318,6 +1318,8 @@
   // ---- вкладки и блоки из графа (RFC 4fc4aac6 Ф4–Ф5): поле tabs ответа ------------------------------------------
   // "tabs": [{"id", "title", "blocks": [{"id", "kind": "today"|"charts"|"list"|…, "title"?, "empty"?, "u"?}], "x"?}],
   // "tx"?, "lists": {id блока: {"r": [[когда, метка, сделано, uid]], "x"?, "u"?}}. Без tabs ⇒ прежний экран.
+  // Блок «Кнопки действий» (вид "action", RFC 6f28703b): "acts": {id блока: {"b": [[uid прототипа, метка,
+  // "pin"|"freq", причина?]], "x"?, "u"?}}; кнопка шлёт ap|<uid> через ExoLive.press, с причиной — неактивна.
   // Вкладка первого блока сводки — ключ навигации «today», первого блока графиков — «charts» (как у прежних вкладок),
   // прочие — по id. Блок незнакомого вида — плашка, остальные блоки рисуются.
   var TABS_MAX = 8, TAB_BLOCKS_MAX = 6, TAB_TEXT = 24, BLOCK_TEXT = 80, LIST_MAX = 50, LIST_TEXT = 200, LIST_WHEN = 16;
@@ -1339,9 +1341,29 @@
     return out;
   }
 
+  var ACT_MAX = 24;
+
+  function actModel(a) {
+    if (!a || typeof a !== "object" || Array.isArray(a)) return null;
+    var out = { b: [], x: cnt(a.x), u: typeof a.u === "string" ? (txt(a.u, 120) || "?") : null }, seen = {};
+    var rows = Array.isArray(a.b) ? a.b : [];
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (!Array.isArray(r)) continue;
+      var uid = liveUid(r[0]), label = str(txt(r[1], LIST_TEXT));
+      if (!uid || !label || seen[uid]) continue;
+      seen[uid] = 1;
+      if (out.b.length >= ACT_MAX) { out.x++; continue; }   // сверх потолка страницы — счёт, а не молча
+      out.b.push({ uid: uid, label: label, src: r[2] === "pin" ? "pin" : "freq",
+                   why: typeof r[3] === "string" && r[3] ? (txt(r[3], 120) || "?") : null });
+    }
+    return out;
+  }
+
   function tabsModel(o) {
     if (!Array.isArray(o.tabs)) return null;
     var lists = o.lists && typeof o.lists === "object" && !Array.isArray(o.lists) ? o.lists : {};
+    var acts = o.acts && typeof o.acts === "object" && !Array.isArray(o.acts) ? o.acts : {};
     var out = [], seen = {}, has = {}, over = 0;
     for (var i = 0; i < o.tabs.length; i++) {
       var t = o.tabs[i];
@@ -1358,6 +1380,7 @@
                     u: typeof b.u === "string" ? (txt(b.u, 120) || "?") : null, empty: str(txt(b.empty, BLOCK_TEXT)) || "Пусто",
                     w: typeof b.w === "string" ? (txt(b.w, 120) || "?") : null };
         if (blk.kind === "list") blk.list = listModel(lists[b.id]);
+        if (blk.kind === "action") blk.act = actModel(acts[b.id]);
         tab.blocks.push(blk);
       }
       for (j = 0; j < tab.blocks.length; j++) {
@@ -1394,6 +1417,37 @@
     if (L.x) box.appendChild(el("div", "note", "Не показано: ещё " + L.x + "."));
   }
 
+  function actionBody(root, b) {
+    var box = el("div", "");
+    box.setAttribute("data-section", "act:" + b.id);
+    root.appendChild(box);
+    var A = b.act;
+    if (!A) { box.appendChild(el("div", "empty", "Кнопки не собраны — бот их не прислал.")); return; }
+    if (A.b.length) {
+      var g = el("div", "grid");
+      for (var i = 0; i < A.b.length; i++) {
+        (function (it) {
+          var btn = el("button", it.src === "pin" ? "mark" : "mark hint");
+          btn.type = "button";
+          btn.setAttribute("data-key", "ap|" + it.uid);
+          btn.setAttribute("data-kind", "ap");
+          btn.setAttribute("data-src", it.src);
+          btn.appendChild(el("span", "", it.label));
+          if (it.why) {
+            btn.appendChild(el("span", "sent", it.why));
+            btn.disabled = true;
+          } else {
+            btn.addEventListener("click", function () { livePress("ap|" + it.uid, it.label, btn); });
+          }
+          g.appendChild(btn);
+        })(A.b[i]);
+      }
+      box.appendChild(g);
+    } else if (!A.u) box.appendChild(el("div", "empty", b.empty === "Пусто" ? "Нет кнопок" : b.empty));
+    if (A.u) box.appendChild(el("div", "note", "Частые не собраны: " + A.u.replace(/^частые не собраны:\s*/, "")));
+    if (A.x) box.appendChild(el("div", "note", "Не показано: ещё " + A.x + "."));
+  }
+
   function renderBlock(root, m, now, live, b, isToday) {
     if (b.title) root.appendChild(el("h2", "", b.title));
     if (b.u) {                                  // блок не обслуживается (второй того же вида, нет запроса) — без данных
@@ -1405,6 +1459,8 @@
       chartsBody(root, m);
     } else if (b.kind === "list") {
       listBody(root, b);
+    } else if (b.kind === "action") {
+      actionBody(root, b);
     } else {
       var w = el("div", "banner warn", "Блок не поддерживается этой версией страницы — закрой приложение и открой заново.");
       w.setAttribute("data-block", "unsupported");
