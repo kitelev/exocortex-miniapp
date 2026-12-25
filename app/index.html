@@ -1986,7 +1986,7 @@
     var b = r && r.body, code = str(b && typeof b.error === "string" ? b.error : "код " + (r && r.status));
     var deep = (LIVE.stack || []).length > 1;
     S.note = r && r.status === 404 && code === "not-in-answer" ? (deep
-               ? "Нет допуска: переход начат со сводки больше 30 мин назад — вернись к сводке и открой заново."
+               ? "Нет допуска: переход начат со сводки больше 30 мин назад — закрой приложение и открой заново."
                : "Этой задачи нет в свежей сводке — вернись к сводке.")
       : r && r.status === 401 ? "Сессия закончилась — закрой приложение и открой кнопкой меню заново."
       : r && r.status === 503 ? "Бот занят — открой задачу ещё раз через минуту."
@@ -2005,7 +2005,8 @@
     }
     S.note = note;
     screenRender();
-    setTimeout(function () { if (LIVE.scr === S) screenFetch(S); }, SCREEN_POLL_MS);
+    var g = S.gen = (S.gen || 0) + 1;   // один цикл опроса на экран: повторный вызов гасит прежний (ревью r1 L6)
+    setTimeout(function () { if (LIVE.scr === S && S.gen === g) screenFetch(S); }, SCREEN_POLL_MS);
   }
 
   function screenFetch(S) {
@@ -2211,7 +2212,7 @@
           var r = todayItem(null, x.label, x.done, x.uid, open ? function () {
             if (LIVE.scr === S && !S.busy) screenPush("r", { uid: x.uid, label: x.label, done: x.done });
           } : null);
-          if (x.st && !x.done && ST_NAMES[x.st]) r.appendChild(el("span", "st", ST_NAMES[x.st]));
+          if (x.st && !x.done && Object.prototype.hasOwnProperty.call(ST_NAMES, x.st)) r.appendChild(el("span", "st", ST_NAMES[x.st]));
           l.appendChild(r);
         })(b.r[j]);
       }
@@ -2219,6 +2220,11 @@
       if (b.n > b.r.length) box.appendChild(el("div", "note", "Не показано: ещё " + (b.n - b.r.length) + "."));
     }
     if (S.s.rlx) root.appendChild(el("div", "note", "Не показано блоков связей: ещё " + S.s.rlx + "."));
+    // строки без касания — сказать почему (ревью r1 L6): стек полон либо бот снял допуск (сводка старше 30 мин)
+    if (!open && S.s.rl.some(function (b) { return b.r.length; }))
+      root.appendChild(el("div", "note", (LIVE.stack || []).length >= STACK_MAX
+        ? "Глубже 10 экранов не открывается — вернись назад."
+        : "Строки не открываются: сводка старше 30 мин — закрой приложение и открой заново."));
   }
 
   function liveMain(root, svc, init) {
