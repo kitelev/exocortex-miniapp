@@ -33,7 +33,8 @@
   заблокирована, пока нажатие не получило итог. Точка входа для экранов — ExoLive.press(ключ, подпись, кнопка).
   Экран цели и связи (Ф4 RFC связей по раскладке): касание цели просит экран у службы, как задача; экран несёт блоки
   связей (раскладка класса и остаток); строка блока открывает экран этой записи — стек до 10 экранов, «‹ <родитель>» —
-  на уровень вверх; uid уже в стеке — возврат к нему. Допуск строк — у бота (30 мин от выдачи экрана, цепочка от сводки).
+  на уровень вверх; uid уже в стеке — возврат к нему. Допуск строк — у бота (30 мин от сводки, с которой начат переход).
+  Нажатие кнопки несёт стек под экраном (поле st) — бот пересчитывает и эти экраны (итог несёт scu).
   Вкладка «Графики» (Ф3): ответ службы несёт поле c — ряды за 30 дней, состав и подписи задаёт граф (оглавление рядов);
   есть поле — над сводкой вкладки «Сегодня» · «Графики», нет (бот до Ф3) — экран прежний. Графики — SVG без подписей
   в атрибутах: числа геометрии и класс; подписи — текстом.
@@ -213,6 +214,7 @@
   .foot { margin: 16px 0 8px; }
   .item.open { cursor: pointer; }
   .item .st { flex: 0 0 auto; color: var(--hint); font-size: 13px; }
+  .empty.warn { color: var(--danger); }
   .item.open .label::after { content: " ›"; color: var(--hint); }
   .actions .start.confirm { background: var(--danger); }
   .actions .start.chat { background: var(--section); color: var(--link); }
@@ -1800,6 +1802,7 @@
     var body = { k: k, a: key, t: p.t0 };
     if (opt.y === true) body.y = true;
     if (opt.inp && typeof opt.inp === "object") body["in"] = opt.inp;   // Ф2.4: значения полей ввода экрана задачи
+    if (Array.isArray(opt.st) && opt.st.length) body.st = opt.st;       // Ф4: стек экранов под экраном кнопки (ближние первыми)
     p.body = JSON.stringify(body);
     if (p.btn) p.btn.disabled = true;
     setStatus("⏳ «" + label + "» — отправляю…");
@@ -1890,7 +1893,8 @@
         rows.push({ uid: x[0], label: nm, done: x[2] === 1 ? 1 : 0, st: typeof x[3] === "string" ? txt(x[3], 60) : "" });
       }
       var n = typeof b.n === "number" && isFinite(b.n) && b.n >= rows.length ? Math.floor(b.n) : rows.length;
-      out.push({ t: t, n: n, r: rows });
+      // e — блок-запрос не собрался (бот несёт причину): «не собрано», а не «нет»
+      out.push({ t: t, n: n, r: rows, e: typeof b.e === "string" ? txt(b.e, 200) : "" });
     }
     return out;
   }
@@ -1912,7 +1916,8 @@
     }
     return { t: o.t, bt: bt, st: typeof o.st === "string" ? txt(o.st, 60) : "",
              err: typeof o.err === "string" && o.err ? txt(o.err, 200) : "",
-             rl: o.f === 2 ? screenBlocks(o.rl) : [], rx: o.f === 2 && o.rx === 1 };
+             rl: o.f === 2 ? screenBlocks(o.rl) : [], rx: o.f === 2 && o.rx === 1,
+             rlx: o.f === 2 && typeof o.rlx === "number" && isFinite(o.rlx) && o.rlx > 0 ? Math.floor(o.rlx) : 0 };
   }
 
   var ST_NAMES = { "ems__EffortStatusBacklog": "в бэклоге", "ems__EffortStatusDoing": "в работе",
@@ -1981,7 +1986,7 @@
     var b = r && r.body, code = str(b && typeof b.error === "string" ? b.error : "код " + (r && r.status));
     var deep = (LIVE.stack || []).length > 1;
     S.note = r && r.status === 404 && code === "not-in-answer" ? (deep
-               ? "Нет допуска: экран, с которого открыта запись, старше 30 мин — вернись к сводке."
+               ? "Нет допуска: переход начат со сводки больше 30 мин назад — вернись к сводке и открой заново."
                : "Этой задачи нет в свежей сводке — вернись к сводке.")
       : r && r.status === 401 ? "Сессия закончилась — закрой приложение и открой кнопкой меню заново."
       : r && r.status === 503 ? "Бот занят — открой задачу ещё раз через минуту."
@@ -2045,8 +2050,10 @@
     S.form = null;
     S.busy = true;
     screenRender();
+    var below = [], stk = LIVE.stack || [];   // Ф4: экраны стека под этим — бот поставит их в пересчёт (scu итога)
+    for (var si = stk.length - 1; si >= 0 && below.length < STACK_MAX - 1; si--) if (stk[si] !== S) below.push(stk[si].u);
     var k = livePress("pl|" + bt.p + "|" + S.u, bt.l, null,
-                      { y: y, inp: inp, onEnd: function (b) { screenPressed(S, b); } });
+                      { y: y, inp: inp, st: below, onEnd: function (b) { screenPressed(S, b); } });
     if (!k) { S.busy = false; screenRender(); }
   }
 
@@ -2111,7 +2118,12 @@
       S.wait = b.scr; S.fresh = null;
       S.stale = true;
     }
-    if (LIVE.scr !== S) return;
+    if (LIVE.scr !== S) {
+      // ушли «‹ назад» до итога (ревью r0 M1): показанный экран-предок помечен к пересчёту — ждать его, а не молчать
+      var V = LIVE.scr;
+      if (recalc && V && V.stale && V.wait === b.scr && !V.busy) { V.t0 = Date.now(); screenLater(V, "Обновляю…"); }
+      return;
+    }
     if (recalc) {
       S.t0 = Date.now();
       screenLater(S, "Обновляю кнопки…");
@@ -2191,6 +2203,7 @@
     var open = !S.s.rx && (LIVE.stack || []).length < STACK_MAX;
     for (var i = 0; i < S.s.rl.length; i++) {
       var b = S.s.rl[i], box = section(root, b.t, "rel:" + i);
+      if (b.e) { box.appendChild(el("div", "empty warn", "Не собрано: " + b.e)); continue; }
       if (!b.r.length) { box.appendChild(el("div", "empty", b.n ? "Не показано: " + b.n + "." : "Нет")); continue; }
       var l = el("div", "list");
       for (var j = 0; j < b.r.length; j++) {
@@ -2205,6 +2218,7 @@
       box.appendChild(l);
       if (b.n > b.r.length) box.appendChild(el("div", "note", "Не показано: ещё " + (b.n - b.r.length) + "."));
     }
+    if (S.s.rlx) root.appendChild(el("div", "note", "Не показано блоков связей: ещё " + S.s.rlx + "."));
   }
 
   function liveMain(root, svc, init) {
