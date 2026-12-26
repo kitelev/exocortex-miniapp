@@ -35,6 +35,10 @@
   связей (раскладка класса и остаток); строка блока открывает экран этой записи — стек до 10 экранов, «‹ <родитель>» —
   на уровень вверх; uid уже в стеке — возврат к нему. Допуск строк — у бота (30 мин от сводки, с которой начат переход).
   Нажатие кнопки несёт стек под экраном (поле st) — бот пересчитывает и эти экраны (итог несёт scu).
+  Поля и описание экрана (формат 2, ключи необязательны): fl — строки [{l: подпись, v: значение, u: uid | нет, p: имя свойства | нет}],
+  состав задаёт граф; flx — сколько строк не показано, fle — причина, когда поля не собраны; касание строки с uid
+  открывает экран этой записи (те же условия, что у строк связей). bd — описание {t: текст, n: строк в свёрнутом виде,
+  x: 1 — текст обрезан}: первые строки и «Показать всё». Страница без этой правки незнакомые ключи пропускает — номер формата прежний.
   Вкладка «Графики» (Ф3): ответ службы несёт поле c — ряды за 30 дней, состав и подписи задаёт граф (оглавление рядов);
   есть поле — над сводкой вкладки «Сегодня» · «Графики», нет (бот до Ф3) — экран прежний. Графики — SVG без подписей
   в атрибутах: числа геометрии и класс; подписи — текстом.
@@ -224,6 +228,16 @@
   .form label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; color: var(--hint); }
   .form input { font: inherit; font-size: 16px; color: var(--text); background: var(--bg); border: 1px solid var(--hint);
                 border-radius: 8px; padding: 8px 10px; min-height: 40px; width: 100%; box-sizing: border-box; }
+  /* поля и описание экрана */
+  .fields { background: var(--section); border-radius: 12px; padding: 4px 14px; }
+  .field { display: flex; align-items: baseline; gap: 12px; min-height: 44px; padding: 10px 0; }
+  .field + .field { border-top: 1px solid var(--bg); }
+  .field .name { flex: 0 0 auto; max-width: 40%; color: var(--hint); font-size: 14px; }
+  .field .value { flex: 1 1 auto; min-width: 0; text-align: right; }
+  .field.open { cursor: pointer; }
+  .field.open .value::after { content: " ›"; color: var(--hint); }
+  .desc.screen { margin-top: 10px; }
+  .more-text { min-height: 44px; padding: 8px 2px; font-size: 15px; background: transparent; color: var(--link); }
   #status:empty { display: none; }
   #status {
     position: sticky; bottom: 0; margin: 16px -4px 0; padding: 12px 14px; border-radius: 12px;
@@ -1824,6 +1838,7 @@
   var SCREEN_MAX_MS = 90 * 1000;   // дольше не ждём: card у бота — до 19 с на p90, тик бота 1 с
   var SCREEN_BT_MAX = 12;
   // Ф4: блоки связей экрана (поле rl формата 2) — пределы = боту; стек экранов — до STACK_MAX
+  var FL_MAX = 12, FL_VALUE_MAX = 200, BODY_LINE = 45, PLAN_PROP = "ems__Effort_plannedStartTimestamp";
   var RL_BLOCKS_MAX = 8, RL_ROWS_MAX = 15, RL_NAME_MAX = 100, STACK_MAX = 10;
   var RE_P8 = /^[0-9a-f]{8}$/;
   var FI_MAX = 4, FI_VALUE_MAX = 500, FI_BYTES_MAX = 4096;   // = службе: in целиком ≤ 4096 байт UTF-8
@@ -1899,8 +1914,44 @@
     return out;
   }
 
+  // поля экрана: строка без подписи или значения — мимо поэлементно; чужой uid — строка без перехода
+  function screenFl(fl) {
+    var out = [];
+    if (!Array.isArray(fl)) return out;
+    for (var i = 0; i < fl.length && out.length < FL_MAX; i++) {
+      var x = fl[i];
+      if (!x || typeof x !== "object" || typeof x.l !== "string" || typeof x.v !== "string") continue;
+      var l = txt(x.l, 60), v = txt(x.v, FL_VALUE_MAX);
+      if (!l || !v) continue;
+      out.push({ l: l, v: v, u: typeof x.u === "string" && RE_UID.test(x.u) ? x.u : null,
+                 p: typeof x.p === "string" ? x.p : "" });
+    }
+    return out;
+  }
+
+  function screenBody(b) {
+    if (!b || typeof b !== "object" || typeof b.t !== "string" || !b.t.trim()) return null;
+    var n = typeof b.n === "number" && isFinite(b.n) && b.n >= 1 ? Math.min(Math.floor(b.n), 50) : 3;
+    return { t: b.t, n: n, x: b.x === 1 };
+  }
+
+  // свёрнутое описание: первые n строк экрана (длинная строка текста занимает несколько), пустые строки не в счёт
+  // → [текст, показано ли всё]
+  function bodyShort(b) {
+    var ls = b.t.split("\n"), out = [], left = b.n;
+    for (var i = 0; i < ls.length; i++) {
+      if (!ls[i].trim()) continue;
+      if (left <= 0) return [out.join("\n"), false];
+      var cp = Array.from(ls[i]), room = left * BODY_LINE;
+      if (cp.length > room) { out.push(cp.slice(0, room).join("") + "…"); return [out.join("\n"), false]; }
+      out.push(ls[i]);
+      left -= Math.ceil(cp.length / BODY_LINE);
+    }
+    return [out.join("\n"), true];
+  }
+
   function screenModel(o, u) {
-    // Ф4: формат 2 — с блоками связей; формат 1 (бот до Ф4) — без них
+    // Ф4: формат 2 — с блоками связей; формат 1 (бот до Ф4) — без них; поля и описание — необязательные ключи формата 2
     if (!o || typeof o !== "object" || Array.isArray(o) || o.v !== "screen" || (o.f !== 1 && o.f !== 2) || o.u !== u) return null;
     if (typeof o.t !== "number" || !isFinite(o.t) || o.t <= 0) return null;
     var bt = [];
@@ -1916,6 +1967,9 @@
     }
     return { t: o.t, bt: bt, st: typeof o.st === "string" ? txt(o.st, 60) : "",
              err: typeof o.err === "string" && o.err ? txt(o.err, 200) : "",
+             fl: o.f === 2 ? screenFl(o.fl) : [], fle: o.f === 2 && typeof o.fle === "string" ? txt(o.fle, 200) : "",
+             flx: o.f === 2 && typeof o.flx === "number" && isFinite(o.flx) && o.flx > 0 ? Math.floor(o.flx) : 0,
+             bd: o.f === 2 ? screenBody(o.bd) : null,
              rl: o.f === 2 ? screenBlocks(o.rl) : [], rx: o.f === 2 && o.rx === 1,
              rlx: o.f === 2 && typeof o.rlx === "number" && isFinite(o.rlx) && o.rlx > 0 ? Math.floor(o.rlx) : 0 };
   }
@@ -2159,12 +2213,14 @@
     back.addEventListener("click", screenBack);
     root.appendChild(back);
     root.appendChild(el("div", "page-title", it.label));
-    var meta = [];
-    if (S.kind === "p") meta.push(it.time ? "в " + it.time : "без времени");
+    var meta = [], ok3 = S.s && !S.s.err;
+    var plan = ok3 && S.s.fl.some(function (x) { return x.p === PLAN_PROP; });   // «План» среди полей — время в шапке лишнее
+    if (S.kind === "p" && !plan) meta.push(it.time ? "в " + it.time : "без времени");
     else if (S.kind === "g") meta.push("цель · " + (GROUP_TITLES[it.grp] || it.grp || ""));
     if (it.done === 1 || it.done === true) meta.push("сделано ✓");
     if (S.s && S.s.st) meta.push(ST_NAMES[S.s.st] || S.s.st);
     if (meta.length) root.appendChild(el("div", "meta", meta.join(" · ")));
+    if (ok3) { screenFieldsBox(root, S); screenBodyBox(root, S); }
     var box = el("div", "actions");
     if (S.s && S.s.err) root.appendChild(el("div", "banner warn", S.s.err));
     else if (S.s && !S.s.bt.length && S.kind === "p") box.appendChild(el("div", "empty", "Для этой задачи кнопок сейчас нет."));
@@ -2198,6 +2254,51 @@
     if (S.note) root.appendChild(el("div", "note", S.note));
   }
 
+  function screenFieldsBox(root, S) {
+    var f = S.s.fl, open = !S.s.rx && (LIVE.stack || []).length < STACK_MAX;
+    if (f.length) {
+      var box = el("div", "fields");
+      box.setAttribute("data-section", "fields");
+      for (var i = 0; i < f.length; i++) {
+        (function (x) {
+          var go = open && x.u && x.u !== S.u;
+          var r = el("div", "field" + (go ? " open" : ""));
+          r.setAttribute("data-prop", x.p);
+          r.appendChild(el("span", "name", x.l));
+          r.appendChild(el("span", "value", x.v));
+          if (go) {
+            r.setAttribute("data-open", x.u);
+            r.addEventListener("click", function () {
+              if (LIVE.scr === S && !S.busy) screenPush("r", { uid: x.u, label: x.v });
+            });
+          }
+          box.appendChild(r);
+        })(f[i]);
+      }
+      root.appendChild(box);
+    }
+    if (S.s.flx) root.appendChild(el("div", "note", "Не показано полей: ещё " + S.s.flx + "."));
+    if (S.s.fle) root.appendChild(el("div", "empty warn", "Поля не собраны: " + S.s.fle));
+  }
+
+  function screenBodyBox(root, S) {
+    var b = S.s.bd;
+    if (!b) return;
+    var sh = bodyShort(b), all = sh[1] || S.bodyOpen;
+    var d = el("div", "desc screen", all ? b.t : sh[0]);
+    d.setAttribute("data-section", "body");
+    d.setAttribute("data-all", all ? "1" : "0");
+    root.appendChild(d);
+    if (!sh[1]) {
+      var t = el("button", "more-text", S.bodyOpen ? "Свернуть" : "Показать всё");
+      t.type = "button";
+      t.setAttribute("data-nav", "body");
+      t.addEventListener("click", function () { if (LIVE.scr === S) { S.bodyOpen = !S.bodyOpen; screenRender(); } });
+      root.appendChild(t);
+    }
+    if (b.x && all) root.appendChild(el("div", "note", "Текст длиннее — полностью в чате."));
+  }
+
   // блоки связей экрана (Ф4): заголовок, строки (касание ⇒ экран записи поверх стека), «Не показано: ещё N»; строки не
   // открываются, когда бот снял их допуск (rx — экран на глубине 10) или стек полон
   function screenRel(root, S) {
@@ -2221,7 +2322,7 @@
     }
     if (S.s.rlx) root.appendChild(el("div", "note", "Не показано блоков связей: ещё " + S.s.rlx + "."));
     // строки без касания — сказать почему (ревью r1 L6): стек полон либо бот снял допуск (сводка старше 30 мин)
-    if (!open && S.s.rl.some(function (b) { return b.r.length; }))
+    if (!open && (S.s.rl.some(function (b) { return b.r.length; }) || S.s.fl.some(function (x) { return x.u; })))
       root.appendChild(el("div", "note", (LIVE.stack || []).length >= STACK_MAX
         ? "Глубже 10 экранов не открывается — вернись назад."
         : "Строки не открываются: сводка старше 30 мин — закрой приложение и открой заново."));
