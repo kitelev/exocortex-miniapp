@@ -31,6 +31,10 @@
   повтор / отказ / не записано (бот не взял за срок) / прервано. «Записано» — только по итогу бота; квитанция с
   «Отменить» приходит в чат. Сеть отказала при отправке — повтор ТЕМ ЖЕ ключом (второй записи не будет). Кнопка
   заблокирована, пока нажатие не получило итог. Точка входа для экранов — ExoLive.press(ключ, подпись, кнопка).
+  Экран цели и связи (Ф4 RFC связей по раскладке): касание цели просит экран у службы, как задача; экран несёт блоки
+  связей (раскладка класса и остаток); строка блока открывает экран этой записи — стек до 10 экранов, «‹ <родитель>» —
+  на уровень вверх; uid уже в стеке — возврат к нему. Допуск строк — у бота (30 мин от сводки, с которой начат переход).
+  Нажатие кнопки несёт стек под экраном (поле st) — бот пересчитывает и эти экраны (итог несёт scu).
   Вкладка «Графики» (Ф3): ответ службы несёт поле c — ряды за 30 дней, состав и подписи задаёт граф (оглавление рядов);
   есть поле — над сводкой вкладки «Сегодня» · «Графики», нет (бот до Ф3) — экран прежний. Графики — SVG без подписей
   в атрибутах: числа геометрии и класс; подписи — текстом.
@@ -209,6 +213,8 @@
   .item.done .label { color: var(--hint); }
   .foot { margin: 16px 0 8px; }
   .item.open { cursor: pointer; }
+  .item .st { flex: 0 0 auto; color: var(--hint); font-size: 13px; }
+  .empty.warn { color: var(--danger); }
   .item.open .label::after { content: " ›"; color: var(--hint); }
   .actions .start.confirm { background: var(--danger); }
   .actions .start.chat { background: var(--section); color: var(--link); }
@@ -1796,6 +1802,7 @@
     var body = { k: k, a: key, t: p.t0 };
     if (opt.y === true) body.y = true;
     if (opt.inp && typeof opt.inp === "object") body["in"] = opt.inp;   // Ф2.4: значения полей ввода экрана задачи
+    if (Array.isArray(opt.st) && opt.st.length) body.st = opt.st;       // Ф4: стек экранов под экраном кнопки (ближние первыми)
     p.body = JSON.stringify(body);
     if (p.btn) p.btn.disabled = true;
     setStatus("⏳ «" + label + "» — отправляю…");
@@ -1816,6 +1823,8 @@
   var SCREEN_POLL_MS = 2000;
   var SCREEN_MAX_MS = 90 * 1000;   // дольше не ждём: card у бота — до 19 с на p90, тик бота 1 с
   var SCREEN_BT_MAX = 12;
+  // Ф4: блоки связей экрана (поле rl формата 2) — пределы = боту; стек экранов — до STACK_MAX
+  var RL_BLOCKS_MAX = 8, RL_ROWS_MAX = 15, RL_NAME_MAX = 100, STACK_MAX = 10;
   var RE_P8 = /^[0-9a-f]{8}$/;
   var FI_MAX = 4, FI_VALUE_MAX = 500, FI_BYTES_MAX = 4096;   // = службе: in целиком ≤ 4096 байт UTF-8
   var RE_FI_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
@@ -1864,8 +1873,35 @@
     } catch (e) { return false; }
   }
 
+  // блоки связей экрана (Ф4): [{t: заголовок, n: всего, r: [[uid, имя, закрыто 0|1, статус|null]]}] → [{t, n, r: [{uid,
+  // label, done, st}]}]; не по форме — мимо поэлементно; повтор uid в блоке — мимо
+  function screenBlocks(rl) {
+    var out = [];
+    if (!Array.isArray(rl)) return out;
+    for (var i = 0; i < rl.length && out.length < RL_BLOCKS_MAX; i++) {
+      var b = rl[i];
+      if (!b || typeof b !== "object" || Array.isArray(b) || typeof b.t !== "string" || !Array.isArray(b.r)) continue;
+      var t = txt(b.t, 60);
+      if (!t) continue;
+      var rows = [], seen = Object.create(null);
+      for (var j = 0; j < b.r.length && rows.length < RL_ROWS_MAX; j++) {
+        var x = b.r[j];
+        if (!Array.isArray(x) || typeof x[0] !== "string" || !RE_UID.test(x[0]) || seen[x[0]] || typeof x[1] !== "string") continue;
+        var nm = txt(x[1], RL_NAME_MAX);
+        if (!nm) continue;
+        seen[x[0]] = 1;
+        rows.push({ uid: x[0], label: nm, done: x[2] === 1 ? 1 : 0, st: typeof x[3] === "string" ? txt(x[3], 60) : "" });
+      }
+      var n = typeof b.n === "number" && isFinite(b.n) && b.n >= rows.length ? Math.floor(b.n) : rows.length;
+      // e — блок-запрос не собрался (бот несёт причину): «не собрано», а не «нет»
+      out.push({ t: t, n: n, r: rows, e: typeof b.e === "string" ? txt(b.e, 200) : "" });
+    }
+    return out;
+  }
+
   function screenModel(o, u) {
-    if (!o || typeof o !== "object" || Array.isArray(o) || o.v !== "screen" || o.f !== 1 || o.u !== u) return null;
+    // Ф4: формат 2 — с блоками связей; формат 1 (бот до Ф4) — без них
+    if (!o || typeof o !== "object" || Array.isArray(o) || o.v !== "screen" || (o.f !== 1 && o.f !== 2) || o.u !== u) return null;
     if (typeof o.t !== "number" || !isFinite(o.t) || o.t <= 0) return null;
     var bt = [];
     if (Array.isArray(o.bt)) {
@@ -1879,7 +1915,9 @@
       }
     }
     return { t: o.t, bt: bt, st: typeof o.st === "string" ? txt(o.st, 60) : "",
-             err: typeof o.err === "string" && o.err ? txt(o.err, 200) : "" };
+             err: typeof o.err === "string" && o.err ? txt(o.err, 200) : "",
+             rl: o.f === 2 ? screenBlocks(o.rl) : [], rx: o.f === 2 && o.rx === 1,
+             rlx: o.f === 2 && typeof o.rlx === "number" && isFinite(o.rlx) && o.rlx > 0 ? Math.floor(o.rlx) : 0 };
   }
 
   var ST_NAMES = { "ems__EffortStatusBacklog": "в бэклоге", "ems__EffortStatusDoing": "в работе",
@@ -1889,15 +1927,39 @@
     return function () { screenOpen(kind, it); };
   }
 
+  // касание строки сводки (задача "p", цель "g") — экран на дне нового стека (Ф4)
   function screenOpen(kind, it) {
     if (!LIVE || !it || !it.uid) return;
     if (!LIVE.token) { setStatus("⏳ Связь с Mac ещё не установлена — открой задачу через пару секунд."); return; }
+    LIVE.stack = [];
+    screenPush(kind, it);
+  }
+
+  // экран записи поверх стека (Ф4): uid уже в стеке ⇒ возврат к нему; стек полон ⇒ ничего
+  function screenPush(kind, it) {
+    var st = LIVE.stack || (LIVE.stack = []);
+    for (var i = 0; i < st.length; i++) {
+      if (st[i].u === it.uid) { st.length = i + 1; screenShow(st[i]); return; }
+    }
+    if (st.length >= STACK_MAX) return;
     var S = { u: it.uid, kind: kind, it: it, s: null, wait: null, fresh: null, t0: Date.now(), busy: false, confirm: null,
-              stale: false, note: kind === "p" ? "Загружаю кнопки…" : "", form: null, vals: {}, valsFor: null };
+              stale: false, note: kind === "p" ? "Загружаю кнопки…" : "Загружаю…", form: null, vals: {}, valsFor: null };
+    st.push(S);
     LIVE.scr = S;
     backButton(true);
     screenRender();
-    if (kind !== "p") return;      // цель — экран без кнопок (набор для целей — позже, RFC)
+    screenRequest(S);
+  }
+
+  // показать экран стека (возврат): помеченный к пересчёту (нажатие на экране выше) ждёт экран не старше пересчёта
+  function screenShow(S) {
+    LIVE.scr = S;
+    backButton(true);
+    if (S.stale && S.wait !== null) { S.t0 = Date.now(); screenLater(S, "Обновляю…"); return; }
+    screenRender();
+  }
+
+  function screenRequest(S) {
     liveCall("/v1/screen", { method: "POST", headers: { "Content-Type": "application/json",
                                                         "Authorization": "Bearer " + LIVE.token },
                              body: JSON.stringify({ u: S.u }) })
@@ -1913,7 +1975,7 @@
           // просьба ждала, — тогда второй сборки не будет (ems__Bug ba900fdb); после нажатия — только свежее нажатия
           S.wait = b.now;
           S.fresh = LIVE.cur && LIVE.cur.a && typeof LIVE.cur.a.t === "number" ? LIVE.cur.a.t : null;
-          screenLater(S, "Загружаю кнопки…"); return;
+          screenLater(S, S.kind === "p" ? "Загружаю кнопки…" : "Загружаю…"); return;
         }
         screenFail(S, r);
       }, function () { if (LIVE.scr === S) { S.note = "Mac недоступен — кнопки не загрузились."; screenRender(); } })
@@ -1922,7 +1984,10 @@
 
   function screenFail(S, r) {
     var b = r && r.body, code = str(b && typeof b.error === "string" ? b.error : "код " + (r && r.status));
-    S.note = r && r.status === 404 && code === "not-in-answer" ? "Этой задачи нет в свежей сводке — вернись к сводке."
+    var deep = (LIVE.stack || []).length > 1;
+    S.note = r && r.status === 404 && code === "not-in-answer" ? (deep
+               ? "Нет допуска: переход начат со сводки больше 30 мин назад — закрой приложение и открой заново."
+               : "Этой задачи нет в свежей сводке — вернись к сводке.")
       : r && r.status === 401 ? "Сессия закончилась — закрой приложение и открой кнопкой меню заново."
       : r && r.status === 503 ? "Бот занят — открой задачу ещё раз через минуту."
       : r && r.status === 200 ? "Экран не читается — вернись к сводке и открой задачу заново."
@@ -1940,7 +2005,8 @@
     }
     S.note = note;
     screenRender();
-    setTimeout(function () { if (LIVE.scr === S) screenFetch(S); }, SCREEN_POLL_MS);
+    var g = S.gen = (S.gen || 0) + 1;   // один цикл опроса на экран: повторный вызов гасит прежний (ревью r1 L6)
+    setTimeout(function () { if (LIVE.scr === S && S.gen === g) screenFetch(S); }, SCREEN_POLL_MS);
   }
 
   function screenFetch(S) {
@@ -1985,8 +2051,10 @@
     S.form = null;
     S.busy = true;
     screenRender();
+    var below = [], stk = LIVE.stack || [];   // Ф4: экраны стека под этим — бот поставит их в пересчёт (scu итога)
+    for (var si = stk.length - 1; si >= 0 && below.length < STACK_MAX - 1; si--) if (stk[si] !== S) below.push(stk[si].u);
     var k = livePress("pl|" + bt.p + "|" + S.u, bt.l, null,
-                      { y: y, inp: inp, onEnd: function (b) { screenPressed(S, b); } });
+                      { y: y, inp: inp, st: below, onEnd: function (b) { screenPressed(S, b); } });
     if (!k) { S.busy = false; screenRender(); }
   }
 
@@ -2037,14 +2105,27 @@
   }
 
   function screenPressed(S, b) {
-    if (LIVE.scr !== S) return;
     S.busy = false;
     if (b && b.st === "done") { S.vals = {}; S.valsFor = null; }   // записано — введённое больше не нужно
     // итог несёт scr — момент, когда бот поставил пересчёт экрана; нет scr (просрочено, прервано, сбой) — пересчёта не
     // будет, ждать нечего: кнопки снова доступны (ревью Ф2.3: прежде ждали по t итога — он позже пересчёта, и 90 с впустую)
-    if (b && typeof b.scr === "number" && isFinite(b.scr)) {
+    var recalc = b && typeof b.scr === "number" && isFinite(b.scr);
+    if (recalc) {
+      // Ф4: экраны-предки, поставленные в пересчёт тем же моментом (scu), ждут экран не старше его при возврате
+      var up = Array.isArray(b.scu) ? b.scu : [], st = LIVE.stack || [];
+      for (var i = 0; i < st.length; i++) {
+        if (st[i] !== S && up.indexOf(st[i].u) >= 0) { st[i].wait = b.scr; st[i].fresh = null; st[i].stale = true; }
+      }
       S.wait = b.scr; S.fresh = null;
       S.stale = true;
+    }
+    if (LIVE.scr !== S) {
+      // ушли «‹ назад» до итога (ревью r0 M1): показанный экран-предок помечен к пересчёту — ждать его, а не молчать
+      var V = LIVE.scr;
+      if (recalc && V && V.stale && V.wait === b.scr && !V.busy) { V.t0 = Date.now(); screenLater(V, "Обновляю…"); }
+      return;
+    }
+    if (recalc) {
       S.t0 = Date.now();
       screenLater(S, "Обновляю кнопки…");
       return;
@@ -2054,7 +2135,11 @@
 
   function screenBack() {
     if (!LIVE || !LIVE.scr) return;
+    var st = LIVE.stack || [];
+    st.pop();                                // Ф4: на уровень вверх; со дна стека — сводка
+    if (st.length) { screenShow(st[st.length - 1]); return; }
     LIVE.scr = null;
+    LIVE.stack = [];
     backButton(false);
     var l = LIVE.last || ["fresh", "", ""];
     liveRender(l[0], l[1], l[2]);
@@ -2064,8 +2149,11 @@
     var S = LIVE.scr, root = LIVE.root, it = S.it;
     root.textContent = "";
     root.setAttribute("data-view", "task");
-    root.setAttribute("data-screen", S.kind === "g" ? "goal" : "task");
-    var back = el("button", "back", "‹ " + (LIVE.cur && LIVE.cur.m.tabs ? curTab(LIVE.cur.m).title : "Сегодня"));
+    root.setAttribute("data-screen", S.kind === "g" ? "goal" : S.kind === "p" ? "task" : "asset");
+    var st = LIVE.stack || [], up = st.length > 1 ? st[st.length - 2] : null;
+    root.setAttribute("data-depth", String(st.length));
+    var back = el("button", "back", "‹ " + (up ? txt(up.it.label, 40)
+                                            : LIVE.cur && LIVE.cur.m.tabs ? curTab(LIVE.cur.m).title : "Сегодня"));
     back.type = "button";
     back.setAttribute("data-nav", "back");
     back.addEventListener("click", screenBack);
@@ -2073,17 +2161,13 @@
     root.appendChild(el("div", "page-title", it.label));
     var meta = [];
     if (S.kind === "p") meta.push(it.time ? "в " + it.time : "без времени");
-    else meta.push("цель · " + (GROUP_TITLES[it.grp] || it.grp || ""));
+    else if (S.kind === "g") meta.push("цель · " + (GROUP_TITLES[it.grp] || it.grp || ""));
     if (it.done === 1 || it.done === true) meta.push("сделано ✓");
     if (S.s && S.s.st) meta.push(ST_NAMES[S.s.st] || S.s.st);
-    root.appendChild(el("div", "meta", meta.join(" · ")));
-    if (S.kind !== "p") {
-      root.appendChild(el("div", "empty", "Кнопок для целей пока нет."));
-      return;
-    }
+    if (meta.length) root.appendChild(el("div", "meta", meta.join(" · ")));
     var box = el("div", "actions");
     if (S.s && S.s.err) root.appendChild(el("div", "banner warn", S.s.err));
-    else if (S.s && !S.s.bt.length) box.appendChild(el("div", "empty", "Для этой задачи кнопок сейчас нет."));
+    else if (S.s && !S.s.bt.length && S.kind === "p") box.appendChild(el("div", "empty", "Для этой задачи кнопок сейчас нет."));
     var bts = S.s && !S.s.err ? S.s.bt : [];
     for (var i = 0; i < bts.length; i++) {
       (function (bt) {
@@ -2110,11 +2194,42 @@
       box.appendChild(no);
     }
     root.appendChild(box);
+    if (S.s && !S.s.err) screenRel(root, S);
     if (S.note) root.appendChild(el("div", "note", S.note));
   }
 
+  // блоки связей экрана (Ф4): заголовок, строки (касание ⇒ экран записи поверх стека), «Не показано: ещё N»; строки не
+  // открываются, когда бот снял их допуск (rx — экран на глубине 10) или стек полон
+  function screenRel(root, S) {
+    var open = !S.s.rx && (LIVE.stack || []).length < STACK_MAX;
+    for (var i = 0; i < S.s.rl.length; i++) {
+      var b = S.s.rl[i], box = section(root, b.t, "rel:" + i);
+      if (b.e) { box.appendChild(el("div", "empty warn", "Не собрано: " + b.e)); continue; }
+      if (!b.r.length) { box.appendChild(el("div", "empty", b.n ? "Не показано: " + b.n + "." : "Нет")); continue; }
+      var l = el("div", "list");
+      for (var j = 0; j < b.r.length; j++) {
+        (function (x) {
+          var r = todayItem(null, x.label, x.done, x.uid, open ? function () {
+            if (LIVE.scr === S && !S.busy) screenPush("r", { uid: x.uid, label: x.label, done: x.done });
+          } : null);
+          if (x.st && !x.done && Object.prototype.hasOwnProperty.call(ST_NAMES, x.st)) r.appendChild(el("span", "st", ST_NAMES[x.st]));
+          l.appendChild(r);
+        })(b.r[j]);
+      }
+      box.appendChild(l);
+      if (b.n > b.r.length) box.appendChild(el("div", "note", "Не показано: ещё " + (b.n - b.r.length) + "."));
+    }
+    if (S.s.rlx) root.appendChild(el("div", "note", "Не показано блоков связей: ещё " + S.s.rlx + "."));
+    // строки без касания — сказать почему (ревью r1 L6): стек полон либо бот снял допуск (сводка старше 30 мин)
+    if (!open && S.s.rl.some(function (b) { return b.r.length; }))
+      root.appendChild(el("div", "note", (LIVE.stack || []).length >= STACK_MAX
+        ? "Глубже 10 экранов не открывается — вернись назад."
+        : "Строки не открываются: сводка старше 30 мин — закрой приложение и открой заново."));
+  }
+
   function liveMain(root, svc, init) {
-    LIVE = { svc: svc, root: root, token: null, req: null, opened: Date.now(), cur: null, scr: null, last: null, tab: "today" };
+    LIVE = { svc: svc, root: root, token: null, req: null, opened: Date.now(), cur: null, scr: null, last: null, tab: "today",
+             stack: [] };
     if (tg && tg.BackButton && typeof tg.BackButton.onClick === "function") {
       try { tg.BackButton.onClick(function () { screenBack(); }); } catch (e) { /* старый клиент */ }
     }
